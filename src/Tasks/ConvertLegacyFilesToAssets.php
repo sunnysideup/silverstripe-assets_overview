@@ -64,7 +64,7 @@ class ConvertLegacyFilesToAssets extends BuildTask
         return [
             new InputOption(
                 'forreal',
-                'f',
+                null,
                 InputOption::VALUE_NONE,
                 'Execute the task for real (not a dry run)'
             ),
