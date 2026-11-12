@@ -11,6 +11,7 @@ use Sunnysideup\AssetsOverview\Files\AllFilesInfo;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
+use SilverStripe\Control\Director;
 
 class AddAllFilesFromDiskToDB extends BuildTask
 {
@@ -28,7 +29,7 @@ class AddAllFilesFromDiskToDB extends BuildTask
         return [
             new InputOption(
                 'forreal',
-                'f',
+                null,
                 InputOption::VALUE_NONE,
                 'Execute the task for real (not a dry run)'
             ),
@@ -38,6 +39,12 @@ class AddAllFilesFromDiskToDB extends BuildTask
     protected function execute(InputInterface $input, PolyOutput $output): int
     {
         $this->dryRun = !$input->getOption('forreal');
+        if (! $this->dryRun && ! Director::is_cli()) {
+            $output->writeln('This task can only be run on the command line.');
+
+            return Command::FAILURE;
+        }
+
         $this->dryRunMessage($output);
 
         $files = AllFilesInfo::inst()->getAllFiles();

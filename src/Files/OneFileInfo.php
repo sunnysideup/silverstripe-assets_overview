@@ -80,7 +80,7 @@ class OneFileInfo implements FileInfo
         $this->intel['Path'] = $this->path;
         $this->intel['AbsolutePath'] = Controller::join_links(ASSETS_PATH, $this->intel['Path']);
         $this->intel['IsProtected'] = false;
-        $this->pathHash = md5($this->path);
+        $this->pathHash = hash('sha256', $this->path);
         $this->physicalFileExists = file_exists($this->intel['AbsolutePath']);
         $this->file = File::get()->setUseCache(true)->filter(['FileFilename' => $this->path])->first();
         if (! $this->physicalFileExists && ($this->file && $this->file->exists())) {
@@ -130,7 +130,7 @@ class OneFileInfo implements FileInfo
     {
         return in_array(
             strtolower($extension),
-            ['jpg', 'gif', 'png', 'webp', 'jpeg', 'bmp', 'tiff', 'svg'],
+            ['jpg', 'gif', 'png', 'webp', 'jpeg', 'bmp', 'tiff', 'svg', 'avif'],
             true
         );
     }
@@ -296,7 +296,8 @@ class OneFileInfo implements FileInfo
             $this->intel['DBCMSEditLink'] = '/admin/assets/EditForm/field/File/item/' . $this->intel['DBID'] . '/edit';
             $this->intel['DBTitle'] = $dbFileData['Title'];
             $this->intel['DBFilenameSS4'] = $dbFileData['FileFilename'] ?? 'none';
-            $this->intel['DBFilenameSS3'] = $dbFileData['Filename'] ?? 'none';;
+            $this->intel['DBFilenameSS3'] = $dbFileData['Filename'] ?? 'none';
+            ;
             $this->intel['ErrorInFilename'] = $this->intel['Path'] !== $this->intel['DBPath'];
             $ss3FileName = $dbFileData['Filename'] ?? '';
             if (str_starts_with((string) $ss3FileName, 'assets/')) {
