@@ -104,7 +104,7 @@ class Fix extends ContentController
      */
     protected function getValidatedPath($location): ?string
     {
-        if (! is_string($location) || '' === $location || false !== strpos($location, "\0")) {
+        if (! is_string($location) || '' === $location || str_contains($location, "\0")) {
             return null;
         }
 
@@ -115,9 +115,9 @@ class Fix extends ContentController
 
         $location = str_replace('\\', '/', $location);
         // relative paths are relative to the assets folder.
-        $candidate = 0 === strpos($location, $base . '/') ? $location : $base . '/' . ltrim($location, '/');
+        $candidate = str_starts_with($location, $base . '/') ? $location : $base . '/' . ltrim($location, '/');
         $full = realpath($candidate);
-        if (false === $full || 0 !== strpos($full, $base . DIRECTORY_SEPARATOR)) {
+        if (false === $full || !str_starts_with($full, $base . DIRECTORY_SEPARATOR)) {
             return null;
         }
 

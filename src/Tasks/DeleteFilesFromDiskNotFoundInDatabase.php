@@ -64,7 +64,7 @@ class DeleteFilesFromDiskNotFoundInDatabase extends BuildTask
                         // only ever delete a real file that is inside the assets folder.
                         $base = realpath(ASSETS_PATH);
                         $real = realpath((string) $array['AbsolutePath']);
-                        if (false === $base || false === $real || 0 !== strpos($real, $base . DIRECTORY_SEPARATOR) || ! is_file($real)) {
+                        if (false === $base || false === $real || !str_starts_with($real, $base . DIRECTORY_SEPARATOR) || ! is_file($real)) {
                             $output->writeln('Error: not a file inside the assets folder, not deleting');
                         } else {
                             unlink($real);
