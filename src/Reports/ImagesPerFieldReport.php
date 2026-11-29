@@ -283,6 +283,6 @@ class ImagesPerFieldReport extends Report
 
     protected function getClassNameFieldCombos(): array
     {
-        return (new ImageFieldFinder())->Fields();
+        return new ImageFieldFinder()->Fields();
     }
 }

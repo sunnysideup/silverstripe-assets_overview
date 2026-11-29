@@ -91,13 +91,7 @@ class DeleteFilesFromDiskNotFoundInDatabase extends BuildTask
      */
     protected function isProtectedOrHidden(string $path): bool
     {
-        foreach (explode('/', str_replace('\\', '/', $path)) as $segment) {
-            if ('' !== $segment && '.' === $segment[0]) {
-                return true;
-            }
-        }
-
-        return false;
+        return array_any(explode('/', str_replace('\\', '/', $path)), fn($segment) => '' !== $segment && '.' === $segment[0]);
     }
 
     protected function dryRunMessage(PolyOutput $output): void
