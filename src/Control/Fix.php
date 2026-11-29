@@ -64,8 +64,7 @@ class Fix extends ContentController
                 } else {
                     foreach ($this->intel as $key => $value) {
                         if (true === $value) {
-                            $method = 'fix' . $key;
-                            $this->runMethod($method);
+                            $this->runMethod($key);
                         }
                     }
                 }
@@ -144,7 +143,7 @@ class Fix extends ContentController
     protected function runMethod($method)
     {
         $method = 'fix' . $method;
-        if (str_starts_with($method, 'Error') && $this->hasMethod($method)) {
+        if (str_starts_with($method, 'fixError') && $this->hasMethod($method)) {
             $this->{$method}();
         }
     }
@@ -165,11 +164,11 @@ class Fix extends ContentController
 
     protected function fixErrorDBNotPresent()
     {
-        $pathArray = pathinfo((string) $this->path);
-        $ext = $pathArray['extension'];
+        $pathArray = pathinfo((string) $this->intel['AbsolutePath']);
+        $ext = $pathArray['extension'] ?? '';
         $className = File::get_class_for_file_extension($ext);
         if (class_exists($className)) {
-            $obj = $className::create()->setFromLocalFile($this->path);
+            $obj = $className::create()->setFromLocalFile($this->intel['AbsolutePath']);
             $obj->writeToStage(Versioned::DRAFT);
             $obj->publishRecursive();
         }
@@ -213,13 +212,13 @@ class Fix extends ContentController
                 '
                 UPDATE "File"' . $stage . '
                 SET "Filename" = "FileFileName"
-                WHERE ID =' . $this->intel['DBID'] . ' AND "Filename" <> "FileFileName" AND "FileFileName" IS NOT NULL AND "FileFileName" <> \'\''
+                WHERE ID =' . (int) $this->intel['DBID'] . ' AND "Filename" <> "FileFileName" AND "FileFileName" IS NOT NULL AND "FileFileName" <> \'\''
             );
             DB::query(
                 '
                 UPDATE "File"' . $stage . '
                 SET "FileFileName" = "Filename"
-                WHERE ID =' . $this->intel['DBID'] . ' AND "Filename" <> "FileFileName" AND "Filename" IS NOT NULL AND "Filename" <> \'\''
+                WHERE ID =' . (int) $this->intel['DBID'] . ' AND "Filename" <> "FileFileName" AND "Filename" IS NOT NULL AND "Filename" <> \'\''
             );
         }
 

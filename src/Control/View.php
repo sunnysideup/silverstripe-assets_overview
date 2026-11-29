@@ -620,7 +620,7 @@ class View extends ContentController implements Flushable
                 ->setEndLimit($this->endLimit)
                 ->setDisplayer($this->displayer)
                 ->getFilesAsArrayList();
-            while ($this->startLimit > $this->filesAsArrayList->count()) {
+            while ($this->startLimit > self::$allFilesProvider->getFilesAsArrayList()->count()) {
                 $this->pageNumber--;
                 $this->startLimit = $this->limit * ($this->pageNumber - 1);
                 $this->endLimit = $this->limit * ($this->pageNumber);
