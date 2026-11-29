@@ -576,9 +576,7 @@ class ConvertLegacyFilesToAssets extends BuildTask
 
     protected function getSchema(): DBSchemaManager
     {
-        if (null === $this->_schema) {
-            $this->_schema = DB::get_schema();
-        }
+        $this->_schema ??= DB::get_schema();
 
         return $this->_schema;
     }
@@ -633,9 +631,8 @@ class ConvertLegacyFilesToAssets extends BuildTask
 
         if ($className::has_extension('Versioned')) {
             return $table . '_Versions';
-        } else {
-            return $table;
         }
+        return $table;
     }
 
     /**
@@ -713,9 +710,7 @@ class ConvertLegacyFilesToAssets extends BuildTask
      */
     protected function getManifest()
     {
-        if (is_null($this->manifest)) {
-            $this->manifest = ClassLoader::inst()->getManifest();
-        }
+        $this->manifest ??= ClassLoader::inst()->getManifest();
 
         return $this->manifest;
     }

@@ -137,7 +137,7 @@ class OneFileInfo implements FileInfo
 
     protected function isImage(): bool
     {
-        return $this->file && $this->file instanceof Image;
+        return $this->file instanceof File && $this->file instanceof Image;
     }
 
     protected function addFileSystemDetails()

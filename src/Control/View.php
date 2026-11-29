@@ -275,6 +275,7 @@ class View extends ContentController implements Flushable
         foreach ($this->getFilesAsArray() as $item) {
             $obj->run($item->toMap());
         }
+        return null;
     }
 
     public function addtodb()
@@ -288,6 +289,7 @@ class View extends ContentController implements Flushable
         foreach ($this->getFilesAsArray() as $item) {
             $obj->run($item->toMap(), 'add');
         }
+        return null;
     }
 
     public function removefromdb()
@@ -301,6 +303,7 @@ class View extends ContentController implements Flushable
         foreach ($this->getFilesAsArrayList()->toArray() as $item) {
             $obj->run($item->toMap(), 'remove');
         }
+        return null;
     }
 
     /**
@@ -334,7 +337,7 @@ class View extends ContentController implements Flushable
     protected function getValidatedPathFromRequest(): ?string
     {
         $location = $this->request->getVar('path');
-        if (! is_string($location) || '' === $location || false !== strpos($location, "\0")) {
+        if (! is_string($location) || '' === $location || str_contains($location, "\0")) {
             return null;
         }
 
@@ -347,7 +350,7 @@ class View extends ContentController implements Flushable
 
         $base = realpath(ASSETS_PATH);
         $full = realpath(ASSETS_PATH . DIRECTORY_SEPARATOR . ltrim($location, '/'));
-        if (false === $base || false === $full || 0 !== strpos($full, $base . DIRECTORY_SEPARATOR)) {
+        if (false === $base || false === $full || !str_starts_with($full, $base . DIRECTORY_SEPARATOR)) {
             return null;
         }
 
