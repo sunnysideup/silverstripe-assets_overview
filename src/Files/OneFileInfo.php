@@ -254,7 +254,6 @@ class OneFileInfo implements FileInfo
 
     protected function addDBDetails($dbFileData)
     {
-        $time = 0;
         if (empty($dbFileData)) {
             $this->intel['ErrorParentID'] = false;
             $this->intel['DBID'] = 0;
