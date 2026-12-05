@@ -8,13 +8,14 @@
 [![Monthly Downloads](https://poser.pugx.org/sunnysideup/assets_overview/d/monthly)](https://packagist.org/packages/sunnysideup/assets_overview)
 
 
-## Documentation
+## TL;DR
 
+### how to use:
 
+To use this module, install it and browse to:
 
- * [Developer Docs](docs/en/INDEX.md)
- * [User Guide](docs/en/userguide.md)
- * [API Docs](http://docs.ssmods.com/sunnysideup/assets_overview/classes.xhtml)
+ * /admin/assets-overview/ - list of all images OR
+ * /admin/reports/show/Sunnysideup-AssetsOverview-Reports-ImagesPerFieldReport - images per field
 
 
 ## Requirements
