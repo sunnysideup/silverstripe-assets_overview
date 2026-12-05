@@ -20,6 +20,7 @@
         }
     ],
     "require": {
+        "php": "^8.4",
         "silverstripe/cms": "^6.0",
         "sunnysideup/flush": "dev-main"
     },
