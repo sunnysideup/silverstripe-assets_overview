@@ -180,9 +180,10 @@ class AssetsOverviewAdmin extends ModelAdmin
             'SourceCell' => 'Source',
         ];
         $export = GridFieldExportButton::create('buttons-before-left')->setExportColumns([
-            'Name' => 'Name',
-            'Title' => 'Title',
-            'Path' => 'Path',
+            // text that came from editors or from file names on disk: a leading = + - @ would run as a formula in a spreadsheet
+            'Name' => static fn ($value): string => self::csvSafe($value),
+            'Title' => static fn ($value): string => self::csvSafe($value),
+            'Path' => static fn ($value): string => self::csvSafe($value),
             'Extension' => 'Type',
             'SizeBytes' => 'Size (bytes)',
             'Width' => 'Width',
@@ -217,10 +218,28 @@ class AssetsOverviewAdmin extends ModelAdmin
     }
 
     /**
+     * Stop a spreadsheet running a cell as a formula (CSV injection).
+     */
+    public static function csvSafe(mixed $value): string
+    {
+        $text = is_object($value) && method_exists($value, 'getValue') ? (string) $value->getValue() : (string) $value;
+
+        return $text !== '' && strpbrk($text[0], "=+-@\t\r") !== false ? "'" . $text : $text;
+    }
+
+    /**
      * The expanded part of a row for a file in the database.
+     *
+     * The endpoints that show or work out things (this one and the dialogs) only answer requests made by
+     * this page's JavaScript (X-Requested-With), so another website can not make an administrator's
+     * browser trigger them. Downloads are plain links and are not limited like this.
      */
     public function detail(HTTPRequest $request): HTTPResponse
     {
+        if (! $request->isAjax()) {
+            return $this->notFound();
+        }
+
         $file = $this->fileFromRequest($request);
         if (! $file instanceof File) {
             return $this->notFound();
@@ -234,6 +253,10 @@ class AssetsOverviewAdmin extends ModelAdmin
      */
     public function diskdetail(HTTPRequest $request): HTTPResponse
     {
+        if (! $request->isAjax()) {
+            return $this->notFound();
+        }
+
         $row = $this->diskRowFromRequest($request);
         if (! $row instanceof FileDetail) {
             return $this->notFound();
@@ -259,7 +282,7 @@ class AssetsOverviewAdmin extends ModelAdmin
             'ID' => $row->ID,
             'Name' => $row->Name,
             'Info' => $info,
-            'PreviewURL' => $isPublic ? Controller::join_links(Director::baseURL(), ASSETS_DIR, $row->DiskPath) : '',
+            'PreviewURL' => $isPublic ? Controller::join_links(Director::baseURL(), ASSETS_DIR, implode('/', array_map('rawurlencode', explode('/', (string) $row->DiskPath)))) : '',
             'PreviewKind' => $isImage ? 'image' : (strtolower((string) $row->Extension) === 'pdf' ? 'pdf' : 'other'),
             'DownloadLink' => $this->Link('diskdownload') . '?ID=' . $row->ID,
             'SecurityID' => SecurityToken::inst()->getValue(),
@@ -299,9 +322,13 @@ class AssetsOverviewAdmin extends ModelAdmin
 
         // the older overview prints progress messages: keep them out of our JSON
         ob_start();
-        Injector::inst()->createWithArgs(AddAndRemoveFromDb::class, [false])
-            ->addFileToDb(['AbsolutePath' => $absolute, 'Path' => (string) $row->Path]);
-        ob_end_clean();
+        try {
+            Injector::inst()->createWithArgs(AddAndRemoveFromDb::class, [false])
+                ->addFileToDb(['AbsolutePath' => $absolute, 'Path' => (string) $row->Path]);
+        } finally {
+            ob_end_clean();
+        }
+
         $file = File::get()->filter('FileFilename', (string) $row->Path)->first();
         if (! $file instanceof File) {
             return $this->json(['ok' => false, 'message' => 'Could not add this file to the database.'], 400);
@@ -445,6 +472,10 @@ class AssetsOverviewAdmin extends ModelAdmin
 
     public function confirmdelete(HTTPRequest $request): HTTPResponse
     {
+        if (! $request->isAjax()) {
+            return $this->notFound();
+        }
+
         $file = $this->fileFromRequest($request);
         if (! $file instanceof File) {
             return $this->notFound();
@@ -493,6 +524,10 @@ class AssetsOverviewAdmin extends ModelAdmin
      */
     public function mergeform(HTTPRequest $request): HTTPResponse
     {
+        if (! $request->isAjax()) {
+            return $this->notFound();
+        }
+
         $file = $this->fileFromRequest($request);
         if (! $file instanceof File) {
             return $this->notFound();
@@ -525,6 +560,10 @@ class AssetsOverviewAdmin extends ModelAdmin
      */
     public function moveform(HTTPRequest $request): HTTPResponse
     {
+        if (! $request->isAjax()) {
+            return $this->notFound();
+        }
+
         $file = $this->fileFromRequest($request);
         if (! $file instanceof File) {
             return $this->notFound();
@@ -550,6 +589,10 @@ class AssetsOverviewAdmin extends ModelAdmin
      */
     public function folders(HTTPRequest $request): HTTPResponse
     {
+        if (! $request->isAjax()) {
+            return $this->notFound();
+        }
+
         if (! $this->canView()) {
             return $this->notFound();
         }
@@ -657,6 +700,10 @@ class AssetsOverviewAdmin extends ModelAdmin
      */
     public function mergeplan(HTTPRequest $request): HTTPResponse
     {
+        if (! $request->isAjax()) {
+            return $this->notFound();
+        }
+
         [$remove, $keep] = $this->requestedMergePair($request);
         if (! $remove instanceof File || ! $keep instanceof File) {
             return $this->html('MergePlan', ['Problems' => ArrayList::create([ArrayData::create(['Text' => 'Please pick a file to merge with.'])]), 'CanMerge' => false]);

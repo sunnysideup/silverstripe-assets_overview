@@ -39,14 +39,10 @@ class ScanFilesTask extends BuildTask
     protected static string $commandName = 'assets-overview-scan-files';
 
     /**
-     * Run from a browser (dev/tasks) by administrators only (the core default also lets in
-     * ALL_DEV_ADMIN and BUILDTASK_CAN_RUN). The command line is not affected.
+     * Command line only: a web request would run into the time limit and crash the browser.
+     * (Core still lets every task run in the browser in dev mode.)
      */
-    private static array $permissions_for_browser_execution = [
-        'ADMIN',
-        'ALL_DEV_ADMIN' => false,
-        'BUILDTASK_CAN_RUN' => false,
-    ];
+    private static bool $can_run_in_browser = false;
 
     /**
      * Files per round. Usage is looked up for a whole round at once, which is much cheaper
