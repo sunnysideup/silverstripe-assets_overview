@@ -10,3 +10,32 @@ SilverStripe\Core\Injector\Injector:
     factory: SilverStripe\Core\Cache\CacheFactory
     constructor:
       namespace: 'assetsoverviewCache'
+
+SilverStripe\Assets\File:
+  extensions:
+    - Sunnysideup\AssetsOverview\Extensions\FileExtension
+
+# File browser (admin/assets-browser). Everything here can be overridden in the project.
+Sunnysideup\AssetsOverview\Api\FileIndexer:
+  # a file at or over this size gets a warning / a strong warning (bytes)
+  warn_size_bytes: 500000
+  bad_size_bytes: 2000000
+  # an image with a longer side than this gets a warning (pixels)
+  warn_dimension: 3000
+  # images up to this many bits apart (of 64) look the same. 0 = identical
+  similar_distance: 5
+
+Sunnysideup\AssetsOverview\Api\SimilarFinder:
+  max_results: 20
+
+Sunnysideup\AssetsOverview\Api\UsageFinder:
+  # classes that point at files but are not real "uses" (bookkeeping tables)
+  excluded_classes:
+    - Sunnysideup\AssetsOverview\Model\FileDetail
+    - SilverStripe\Assets\Shortcodes\FileLink
+    - SilverStripe\Versioned\ChangeSetItem
+  # text fields searched for shortcodes and hard-coded links
+  html_field_types:
+    - SilverStripe\ORM\FieldType\DBHTMLText
+    - SilverStripe\ORM\FieldType\DBHTMLVarchar
+  max_items_per_file: 100

@@ -14,8 +14,88 @@
 
 To use this module, install it and browse to:
 
- * /admin/assets-overview/ - list of all images OR
+ * /admin/assets-browser/ - the **file browser** (CMS menu: "File browser"), see below OR
+ * /admin/assets-overview/ - the older front-end list of all images OR
  * /admin/reports/show/Sunnysideup-AssetsOverview-Reports-ImagesPerFieldReport - images per field
+
+## File browser (admin/assets-browser)
+
+A standard GridField (a ModelAdmin) with one row for every file: files in the database, **and files that are on disk but not in the database**. Click a row to expand it. Sort on any column, filter with the **Filter** button, export the list as CSV, 25 rows per page (`AssetsOverviewAdmin.page_size`). The button to look for files on disk sits next to the Export button.
+
+**Each row:** thumbnail, title and path, folder, flag icons (not in the database, missing from disk, used / not used, same name, identical copy, looks the same, large file, very large image, not published, has a source), size and dimensions, colour, number of uses ("not checked" until usage has been looked up), publish status, and the source as a list that saves when you pick one (inline edit; a published file stays published).
+
+**Expanded row:** the actions across the full width, then two columns. Left: thumbnail and details. Right: three boxes with their own headings, one under the other ("Used in", "Files with the same name", "Identical or look-alike images"; the last two are left out when there is nothing to show). Contents: the actions first (large preview, edit in Files, download, copy URL, refresh, move to another folder, merge, delete, and the **Source** list as the last item, which saves when you pick one), then details (a larger picture (`preview_width`), path with the file name in bold, "last changed" as a date and "x days ago"), source, a table of where it is used ("Title (Type, #ID)", linked to the CMS edit link of the record, or of the block / page it belongs to; "On page" says which page, or "No page found (orphaned block)"), files with the same name (with thumbnail, folder and size), identical / look-alike images. When the file has unpublished changes, a box says what differs between the draft and the published version (moved to another folder, folder renamed, renamed, title, replaced file, permissions). When the scan time is known it is shown small in the top right corner. For a file that is on disk but not in the database: details, preview, download and "Add to the database and publish it".
+
+**Filters (all can be combined):** keyword (file name and title only), file type (extension), kind of file, folder (A to Z list of folders, with the number of files directly in each in brackets), in the database yes / no, on disk yes / no (so you can find files that are missing from disk or missing from the database), has a source yes / no, which source, publish status, used / not used, same name, identical file, look-alike, large file, scanned.
+**Sort:** name, size, colour, number of uses, status, source.
+
+All yes / no filters (and the other lists) start on "(Any)", which means the filter is not used. The yes / no lists come from `sunnysideup/yes-no-any-filter`.
+
+### One table behind the list
+
+The list reads one throw-away table, `AssetsOverview_FileDetail`, with one row per file (`FileID` links to the `File`; it is 0 for a file that is only on disk). Name, title, path, folder, extension, status, source, on disk, size, dimensions, colour, usage and the same-name / identical / look-alike counts are all columns in it, so every one of them can be filtered and sorted without limit. It is a cache: not versioned, safe to empty, rebuilt by the task below (and, for files with no row yet, by the "Add them now" button).
+
+ * Saving, publishing or deleting a file updates its row straight away (`FileExtension`).
+ * "Look for files on disk that are not in the database" (and the task) walks the assets folder. It leaves out resized copies, `.htaccess` and similar (`AllFilesInfo.not_real_file_substrings`), error pages, and files whose path is in a file's version history (old versions; `FileIndexer.ignore_files_in_version_history`). Files in `.protected` are matched by their normal path.
+
+### Where is a file used?
+
+Looked up for the file when you open it (or by the task) and then kept (in `AssetsOverview_FileDetail`) until the file changes (`FileDetail.clear_usage_on_flush` can also drop it on every flush; it is off by default). It checks:
+
+ * every has_one and many_many to a File or Image (draft and live tables),
+ * every HTMLText / HTMLVarchar field: `[image id=..]` and `[file_link id=..]` shortcodes, and hard-coded `/assets/...` paths (including resized variants such as `photo__ScaleWidth100.jpg` and hashed paths).
+
+Records that no longer exist (e.g. leftover join rows) are ignored. Blocks that no page owns are still listed (as orphaned) because they do use the file. Use the "Refresh details" button after you change content and want to see it straight away.
+
+### Look-alike images
+
+`jenssegers/imagehash` makes a 64-bit difference hash of a small version of every raster image, so the same picture is found at any size. Images up to `similar_distance` bits apart (default 5) are listed as "looks the same". The hash, size, dimensions and average colour (used to sort by colour) are stored in `AssetsOverview_FileDetail`. This table is only a cache: it is safe to empty, it is not versioned, and it needs no migration.
+
+### Move to another folder
+
+**Move to another folder** (in the actions of an expanded row) opens a dialog: pick "top level" or type part of a folder's name and pick one of the matching folders. A file with a published version and no unpublished changes is moved and published again straight away, and text that links to it by its path (a hard-coded `/assets/Folder/file.jpg` link; shown as "hard-coded link" in the Used in table) is changed to the new path, republishing the records that were published and clean (like a merge). Links that use the file itself (images and files added in the editor, `[image id=..]`) keep working. A file with unpublished changes, or a draft, is only moved as a draft: the live site keeps its old place until you publish it, and hard-coded links to the old path break then (the dialog says so). It is refused when the folder already has a file with that name, or when you may not edit the file or the folder.
+
+### Delete and merge
+
+ * **Delete** always asks first, lists everywhere the file is used, offers a download first, and needs a tick box when the file is in use. The file is unpublished and removed (`doArchive`).
+ * **Merge** lets you pick another file (same name, look-alike, or by ID) and which of the two to keep. You see a dry run of every record that will change. Then all has_one / many_many links, shortcodes and hard-coded paths are pointed at the kept file (draft is updated and republished if it had no unpublished changes; live-only versions are updated directly), and the other file is deleted. Nothing is deleted if any place could not be updated. A merge is refused when the file to keep is not published but the other one is, or when you may not edit something that uses the file. It warns about different shape, smaller size or a different file type. If the file to keep has no source, it gets the source of the deleted file.
+
+### Source
+
+`File` gets a `Source` has_one (`FileSource`, table `AssetsOverview_FileSource`). Edit the list of sources under **File sources** in the CMS (a starter list is added on dev/build when the table is empty; see `FileSource.default_sources`). In a file's expanded row the source is shown read-only with the other details; use the **Change source** button (with the other actions) to change it. Each source shows a list of the files that have it, with thumbnails: find an existing file by name or title to link it, or unlink it (which only clears its source). Upload new files in the Files section first.
+
+**The "used" / "not used" filter only knows the files whose usage has been looked up.** A file is checked when you open its row, or by the overnight task; until then its "Used in" column says "not checked". There is no button to check many files from the browser (it is too much work for a web request): use the task. Files that are only used in blocks that no page owns are flagged (and can be filtered with "Only used in blocks that are on no page").
+
+### Scanning (sites with thousands of files: run it overnight)
+
+The slow work (size, dimensions, image hash, colour, and where each file is used) is stored in `AssetsOverview_FileDetail`. On a small site the buttons above the list can add the rows and read the files from the browser. For thousands of files, run the task, ideally every night. It (1) adds / refreshes a row for every database file, (2) finds files on disk that are not in the database, (3) reads new and changed files, (4) with `--usage` looks up usage, and (5) recounts same-name, identical and look-alike files. It works in rounds of 200 files, can be stopped and started again, and prints progress.
+
+```
+# nightly cron: scan new / changed files and look up usage for files not known to be used
+# (new files, unused files, files only used in orphaned blocks). Files known to be used are left alone.
+vendor/bin/sake tasks:assets-overview-scan-files --usage
+
+# now and then: look up usage again for every file
+vendor/bin/sake tasks:assets-overview-scan-files --usage --refresh-usage
+
+vendor/bin/sake tasks:assets-overview-scan-files --force   # rescan every image too
+vendor/bin/sake tasks:assets-overview-scan-files --limit=500  # stop after scanning 500 files
+vendor/bin/sake tasks:assets-overview-scan-files --skip-disk # do not walk the assets folder
+```
+
+Rough numbers (one local test): hashing a 4000 x 3000 JPEG took about 0.1 seconds and 40 MB of memory, and looking up usage for about 8,300 files took about 5 minutes. When more than 500 files are unscanned, the browser tells you to run the task instead of offering to scan from the browser. Sorting by size or colour, the "used" filter and look-alike matching are only complete once the files have been scanned and usage has been looked up. The disk walk reads the whole assets folder (about 46,000 files locally) and takes a few seconds.
+
+### Permissions
+
+**Administrators only.** The browser (`/admin/assets-browser/`), every action in it (detail, download, delete, merge, source, refresh, scan) and the **File sources** admin all require the `ADMIN` permission. This is stricter than the core default, which also lets in anyone with "Access to all CMS sections", so `canView` is overridden on both admins. The menu items are hidden from everyone else. Delete and merge also still check `canDelete` / `canEdit` of the files and of the records that use them, and every POST needs the CMS security token.
+
+### Configuration
+
+See `_config/config.yml` (`FileIndexer`) for the size and dimension warnings, the look-alike distance, and the classes excluded from the usage check.
+
+### Tests
+
+`tests/` holds PHPUnit tests for the parts that need no database (HTML link matching, hash distance, colour sorting).
 
 
 ## Requirements

@@ -1,0 +1,1051 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Sunnysideup\AssetsOverview\Admin;
+
+use Override;
+use Psr\Log\LoggerInterface;
+use SilverStripe\Admin\ModelAdmin;
+use SilverStripe\AssetAdmin\Controller\AssetAdmin;
+use SilverStripe\Assets\File;
+use SilverStripe\Assets\Folder;
+use SilverStripe\Assets\Image;
+use SilverStripe\Control\Controller;
+use SilverStripe\Control\Director;
+use SilverStripe\Control\HTTPRequest;
+use SilverStripe\Control\HTTPResponse;
+use SilverStripe\Core\Convert;
+use SilverStripe\Core\Injector\Injector;
+use SilverStripe\Forms\GridField\GridField;
+use SilverStripe\Forms\GridField\GridFieldButtonRow;
+use SilverStripe\Forms\GridField\GridFieldConfig;
+use SilverStripe\Forms\GridField\GridFieldDataColumns;
+use SilverStripe\Forms\GridField\GridFieldExportButton;
+use SilverStripe\Forms\GridField\GridFieldFilterHeader;
+use SilverStripe\Forms\GridField\GridFieldPageCount;
+use SilverStripe\Forms\GridField\GridFieldPaginator;
+use SilverStripe\Forms\GridField\GridFieldSortableHeader;
+use SilverStripe\Forms\GridField\GridFieldToolbarHeader;
+use SilverStripe\Model\ArrayData;
+use SilverStripe\Model\List\ArrayList;
+use SilverStripe\Security\Permission;
+use SilverStripe\ORM\FieldType\DBDatetime;
+use SilverStripe\ORM\FieldType\DBField;
+use SilverStripe\Security\SecurityToken;
+use SilverStripe\Versioned\Versioned;
+use SilverStripe\View\Requirements;
+use Sunnysideup\AssetsOverview\Api\AddAndRemoveFromDb;
+use Sunnysideup\AssetsOverview\Api\FileIndexer;
+use Sunnysideup\AssetsOverview\Api\FileMerger;
+use Sunnysideup\AssetsOverview\Api\FileScanner;
+use Sunnysideup\AssetsOverview\Api\SimilarFinder;
+use Sunnysideup\AssetsOverview\Api\UsageFinder;
+use Sunnysideup\AssetsOverview\Model\FileDetail;
+use Sunnysideup\AssetsOverview\Model\FileSource;
+use Throwable;
+
+/**
+ * Browse every file, in the database and on disk, as a standard GridField: sort on any column,
+ * filter on anything (the Filter button), export. Click a row to expand it for usage, same-name
+ * and look-alike files, and the actions (preview, edit, download, merge, delete).
+ *
+ * The rows are in FileDetail (one row for every file). The expanded part and the dialogs are
+ * loaded from the small endpoints below when needed. Administrators only.
+ */
+class AssetsOverviewAdmin extends ModelAdmin
+{
+    /**
+     * Rows per page.
+     */
+    private static int $page_size = 25;
+
+    /**
+     * Files given a row per click on "add to the list" / read per click on "read files".
+     */
+    private static int $build_chunk_size = 300;
+
+    private static int $scan_batch_size = 25;
+
+    /**
+     * Offer "read files" in the browser only up to this many unread files. Above it, the scan
+     * task (run overnight) is the way to do it.
+     */
+    private static int $scan_in_browser_max = 500;
+
+    private static string $url_segment = 'assets-browser';
+
+    private static string $menu_title = 'File browser';
+
+    private static string $menu_icon_class = 'font-icon-menu-files';
+
+    private static float $menu_priority = 0.5;
+
+    private static array $managed_models = [
+        FileDetail::class => ['title' => 'Files'],
+    ];
+
+    /**
+     * Deleting and merging files changes content everywhere, so this is for administrators only.
+     */
+    private static array $required_permission_codes = [
+        'ADMIN',
+    ];
+
+    // every action is ADMIN only as well, so none of them can be reached some other way
+    private static array $allowed_actions = [
+        'detail' => 'ADMIN',
+        'download' => 'ADMIN',
+        'diskdetail' => 'ADMIN',
+        'diskdownload' => 'ADMIN',
+        'addtodatabase' => 'ADMIN',
+        'confirmdelete' => 'ADMIN',
+        'deletefile' => 'ADMIN',
+        'mergeform' => 'ADMIN',
+        'mergeplan' => 'ADMIN',
+        'mergefiles' => 'ADMIN',
+        'moveform' => 'ADMIN',
+        'folders' => 'ADMIN',
+        'movefile' => 'ADMIN',
+        'setsource' => 'ADMIN',
+        'refresh' => 'ADMIN',
+        'buildlist' => 'ADMIN',
+        'scandisk' => 'ADMIN',
+        'scanbatch' => 'ADMIN',
+    ];
+
+    /**
+     * ModelAdmin treats the first part of the address as a model, so each of our own actions
+     * is routed first (the endpoints take their values from the query string or post).
+     */
+    private static array $url_handlers = [
+        'detail' => 'detail',
+        'download' => 'download',
+        'diskdetail' => 'diskdetail',
+        'diskdownload' => 'diskdownload',
+        'addtodatabase' => 'addtodatabase',
+        'confirmdelete' => 'confirmdelete',
+        'deletefile' => 'deletefile',
+        'mergeform' => 'mergeform',
+        'mergeplan' => 'mergeplan',
+        'mergefiles' => 'mergefiles',
+        'moveform' => 'moveform',
+        'folders' => 'folders',
+        'movefile' => 'movefile',
+        'setsource' => 'setsource',
+        'refresh' => 'refresh',
+        'buildlist' => 'buildlist',
+        'scandisk' => 'scandisk',
+        'scanbatch' => 'scanbatch',
+    ];
+
+    public $showImportForm = false;
+
+    #[Override]
+    public function canView($member = null)
+    {
+        return (bool) Permission::check('ADMIN', 'any', $member);
+    }
+
+    #[Override]
+    protected function init()
+    {
+        parent::init();
+        Requirements::css('sunnysideup/assets_overview: client/css/assets-overview-admin.css');
+        Requirements::javascript('sunnysideup/assets_overview: client/javascript/assets-overview-admin.js');
+    }
+
+    #[Override]
+    protected function getGridField(): GridField
+    {
+        return parent::getGridField()->addExtraClass('ao-grid');
+    }
+
+    /**
+     * A standard GridField: sortable header, the filter header (searchable_fields of FileDetail),
+     * paging, and export - with one custom column that expands a row.
+     */
+    #[Override]
+    protected function getGridFieldConfig(): GridFieldConfig
+    {
+        $columns = [
+            'ThumbCell' => 'Thumbnail',
+            'NameCell' => 'Title and path',
+            'Folder' => 'Folder',
+            'FlagsCell' => 'Flags',
+            'SizeCell' => 'Size',
+            'ColourCell' => 'Colour',
+            'UsedCell' => 'Used in',
+            'StatusLabel' => 'Status',
+            'SourceCell' => 'Source',
+        ];
+        $export = GridFieldExportButton::create('buttons-before-left')->setExportColumns([
+            'Name' => 'Name',
+            'Title' => 'Title',
+            'Path' => 'Path',
+            'Extension' => 'Type',
+            'SizeBytes' => 'Size (bytes)',
+            'Width' => 'Width',
+            'Height' => 'Height',
+            'InDatabase' => 'In database',
+            'OnDisk' => 'On disk',
+            'Status' => 'Status',
+            'UsageCount' => 'Used in',
+            'SameNameCount' => 'Same name',
+            'DuplicateCount' => 'Identical',
+            'LooksSameCount' => 'Look-alikes',
+            'AvgColor' => 'Colour',
+        ]);
+
+        return GridFieldConfig::create()
+            ->addComponent(GridFieldButtonRow::create('before'))
+            ->addComponent(GridFieldToolbarHeader::create())
+            ->addComponent(GridFieldSortableHeader::create()->setFieldSorting([
+                'NameCell' => 'Name',
+                'SizeCell' => 'SizeBytes',
+                'ColourCell' => 'ColorSortKey',
+                'UsedCell' => 'UsageCount',
+                'StatusLabel' => 'Status',
+                'SourceCell' => 'Source.Title',
+            ]))
+            ->addComponent(GridFieldFilterHeader::create())
+            ->addComponent(GridFieldFileExpander::create($this->Link()))
+            ->addComponent(GridFieldDataColumns::create()->setDisplayFields($columns))
+            ->addComponent($export)
+            ->addComponent(GridFieldPageCount::create('toolbar-header-right'))
+            ->addComponent(GridFieldPaginator::create((int) $this->config()->get('page_size')));
+    }
+
+    /**
+     * The expanded part of a row for a file in the database.
+     */
+    public function detail(HTTPRequest $request): HTTPResponse
+    {
+        $file = $this->fileFromRequest($request);
+        if (! $file instanceof File) {
+            return $this->notFound();
+        }
+
+        return $this->html('Detail', $this->detailData($file));
+    }
+
+    /**
+     * The expanded part of a row for a file that is on disk but not in the database.
+     */
+    public function diskdetail(HTTPRequest $request): HTTPResponse
+    {
+        $row = $this->diskRowFromRequest($request);
+        if (! $row instanceof FileDetail) {
+            return $this->notFound();
+        }
+
+        $isPublic = ! str_starts_with((string) $row->DiskPath, '.protected/');
+        $isImage = $row->Category === 'image';
+        $info = ArrayList::create();
+        foreach ([
+            'File name' => $row->Name,
+            'Path' => $row->Path,
+            'Where on disk' => $row->DiskPath . ($isPublic ? '' : ' (protected)'),
+            'Type' => strtoupper((string) $row->Extension) . ' (' . $row->Category . ')',
+            'Size' => File::format_size((int) $row->SizeBytes),
+            'Width x height' => $row->Width ? $row->Width . ' x ' . $row->Height . ' pixels' : '',
+        ] as $label => $value) {
+            if ((string) $value !== '') {
+                $info->push(ArrayData::create(['Label' => $label, 'Value' => $value]));
+            }
+        }
+
+        return $this->html('DiskDetail', [
+            'ID' => $row->ID,
+            'Name' => $row->Name,
+            'Info' => $info,
+            'PreviewURL' => $isPublic ? Controller::join_links(Director::baseURL(), ASSETS_DIR, $row->DiskPath) : '',
+            'PreviewKind' => $isImage ? 'image' : (strtolower((string) $row->Extension) === 'pdf' ? 'pdf' : 'other'),
+            'DownloadLink' => $this->Link('diskdownload') . '?ID=' . $row->ID,
+            'SecurityID' => SecurityToken::inst()->getValue(),
+        ]);
+    }
+
+    public function diskdownload(HTTPRequest $request): HTTPResponse
+    {
+        $row = $this->diskRowFromRequest($request);
+        $absolute = $row instanceof FileDetail ? $this->safeDiskPath((string) $row->DiskPath) : null;
+        if ($absolute === null) {
+            return $this->notFound();
+        }
+
+        return HTTPRequest::send_file((string) file_get_contents($absolute), (string) $row->Name);
+    }
+
+    /**
+     * Put a file that is on disk into the database (and publish it), like the older
+     * overview of this module does.
+     */
+    public function addtodatabase(HTTPRequest $request): HTTPResponse
+    {
+        if (! $this->postIsAllowed($request)) {
+            return $this->json(['ok' => false, 'message' => 'Please reload the page and try again (security token).'], 400);
+        }
+
+        $row = $this->diskRowFromRequest($request, true);
+        $absolute = $row instanceof FileDetail ? $this->safeDiskPath((string) $row->DiskPath) : null;
+        if ($absolute === null) {
+            return $this->json(['ok' => false, 'message' => 'This file is not on disk any more.'], 404);
+        }
+
+        // the older overview prints progress messages: keep them out of our JSON
+        ob_start();
+        Injector::inst()->createWithArgs(AddAndRemoveFromDb::class, [false])
+            ->addFileToDb(['AbsolutePath' => $absolute, 'Path' => (string) $row->Path]);
+        ob_end_clean();
+        $file = File::get()->filter('FileFilename', (string) $row->Path)->first();
+        if (! $file instanceof File) {
+            return $this->json(['ok' => false, 'message' => 'Could not add this file to the database.'], 400);
+        }
+
+        $rowID = (int) $row->ID;
+        FileIndexer::singleton()->syncFile($file);
+        $row->delete();
+
+        return $this->json(['ok' => true, 'message' => 'Added to the database and published.', 'removeDetail' => $rowID, 'fileID' => (int) $file->ID]);
+    }
+
+    /**
+     * Give files that have no row yet a row (a few hundred per call).
+     */
+    public function buildlist(HTTPRequest $request): HTTPResponse
+    {
+        if (! $this->postIsAllowed($request)) {
+            return $this->json(['ok' => false, 'message' => 'Please reload the page and try again (security token).'], 400);
+        }
+
+        $remaining = FileIndexer::singleton()->syncMissingChunk((int) $this->config()->get('build_chunk_size'));
+        FileIndexer::singleton()->updateNameAndDuplicateCounts();
+
+        return $this->json(['ok' => true, 'remaining' => $remaining]);
+    }
+
+    /**
+     * Look for files on disk that are not in the database.
+     */
+    public function scandisk(HTTPRequest $request): HTTPResponse
+    {
+        if (! $this->postIsAllowed($request)) {
+            return $this->json(['ok' => false, 'message' => 'Please reload the page and try again (security token).'], 400);
+        }
+
+        $stats = FileIndexer::singleton()->syncDisk();
+        FileIndexer::singleton()->removeRowsForDeletedFiles();
+
+        return $this->json(['ok' => true, 'remaining' => 0] + $stats);
+    }
+
+    /**
+     * Read the next few files that have not been read yet (size, hash, colour).
+     */
+    public function scanbatch(HTTPRequest $request): HTTPResponse
+    {
+        if (! $this->postIsAllowed($request)) {
+            return $this->json(['ok' => false, 'message' => 'Please reload the page and try again (security token).'], 400);
+        }
+
+        $todo = FileDetail::get()->filter(['InDatabase' => 1, 'OnDisk' => 1, 'IsScanned' => 0]);
+        $done = 0;
+        foreach ($todo->limit((int) $this->config()->get('scan_batch_size')) as $row) {
+            $file = $row->File();
+            if ($file instanceof File && $file->exists()) {
+                FileScanner::singleton()->scan($file, $row);
+                ++$done;
+            }
+        }
+
+        SimilarFinder::reset();
+        FileIndexer::singleton()->updateNameAndDuplicateCounts();
+
+        return $this->json(['ok' => true, 'done' => $done, 'remaining' => $done === 0 ? 0 : $todo->count()]);
+    }
+
+    protected function diskRowFromRequest(HTTPRequest $request, bool $post = false): ?FileDetail
+    {
+        if (! $this->canView()) {
+            return null;
+        }
+
+        $id = (int) ($post ? $request->postVar('ID') : $request->getVar('ID'));
+        $row = $id > 0 ? FileDetail::get()->byID($id) : null;
+
+        return $row instanceof FileDetail && ! $row->InDatabase ? $row : null;
+    }
+
+    /**
+     * The absolute path of a file under the assets folder, or null if it is not a file there
+     * (guards against paths that climb out of the assets folder).
+     */
+    protected function safeDiskPath(string $diskPath): ?string
+    {
+        $assets = realpath(ASSETS_PATH);
+        $absolute = $diskPath !== '' ? realpath(ASSETS_PATH . '/' . $diskPath) : false;
+        if ($assets === false || $absolute === false || ! is_file($absolute) || ! str_starts_with($absolute, $assets . DIRECTORY_SEPARATOR)) {
+            return null;
+        }
+
+        return $absolute;
+    }
+
+    /**
+     * @return array<string, mixed> what the expanded part shows about the file itself
+     */
+    protected function fileSummary(File $file, ?FileDetail $detail): array
+    {
+        return [
+            'File' => $file,
+            'ID' => $file->ID,
+            'Name' => $file->Name,
+            'AvgColor' => $detail instanceof FileDetail ? (string) $detail->AvgColor : '',
+        ];
+    }
+
+    /**
+     * Rescan the file (size, hash, colour) and look up its usage again.
+     */
+    public function refresh(HTTPRequest $request): HTTPResponse
+    {
+        $file = $this->fileFromRequest($request, true);
+        if (! $file instanceof File) {
+            return $this->notFound();
+        }
+
+        FileScanner::singleton()->scan($file);
+        UsageFinder::singleton()->forFiles([$file], true);
+        SimilarFinder::reset();
+
+        return $this->html('Detail', $this->detailData($file));
+    }
+
+    /**
+     * Send the file to the browser, so it can be kept before deleting.
+     */
+    public function download(HTTPRequest $request): HTTPResponse
+    {
+        $file = $this->fileFromRequest($request);
+        if (! $file instanceof File || ! $file->exists()) {
+            return $this->notFound();
+        }
+
+        return HTTPRequest::send_file($file->getString(), (string) $file->Name, (string) $file->getMimeType());
+    }
+
+    public function confirmdelete(HTTPRequest $request): HTTPResponse
+    {
+        $file = $this->fileFromRequest($request);
+        if (! $file instanceof File) {
+            return $this->notFound();
+        }
+
+        $usage = UsageFinder::singleton()->forFiles([$file], true)[(int) $file->ID];
+
+        return $this->html('Delete', [
+            'File' => $file,
+            'ID' => $file->ID,
+            'Name' => $file->Name,
+            'CanDelete' => $file->canDelete(),
+            'UsageCount' => $usage['count'],
+            'Usage' => $this->usageList($usage['items']),
+            'DownloadLink' => $this->actionLink('download', (int) $file->ID),
+            'SecurityID' => SecurityToken::inst()->getValue(),
+        ]);
+    }
+
+    public function deletefile(HTTPRequest $request): HTTPResponse
+    {
+        if (! $this->postIsAllowed($request)) {
+            return $this->json(['ok' => false, 'message' => 'Please reload the page and try again (security token).'], 400);
+        }
+
+        $file = $this->fileFromRequest($request, true);
+        if (! $file instanceof File || ! $file->canDelete()) {
+            return $this->json(['ok' => false, 'message' => 'You can not delete this file.'], 403);
+        }
+
+        $usage = UsageFinder::singleton()->forFiles([$file], true)[(int) $file->ID];
+        if ($usage['count'] > 0 && ! $request->postVar('Confirmed')) {
+            return $this->json(['ok' => false, 'message' => 'This file is in use. Please tick the box to confirm.'], 400);
+        }
+
+        $name = (string) $file->Name;
+        $id = (int) $file->ID;
+        $file->hasMethod('doArchive') ? $file->doArchive() : $file->delete();
+        FileDetail::forget($id);
+
+        return $this->json(['ok' => true, 'message' => 'Deleted ' . $name . '.', 'id' => $id]);
+    }
+
+    /**
+     * Pick which file to merge into.
+     */
+    public function mergeform(HTTPRequest $request): HTTPResponse
+    {
+        $file = $this->fileFromRequest($request);
+        if (! $file instanceof File) {
+            return $this->notFound();
+        }
+
+        FileScanner::singleton()->ensure($file);
+        $candidates = ArrayList::create();
+        foreach (SimilarFinder::singleton()->sameName($file) as $other) {
+            $candidates->push($this->miniFile($other, 'Same name'));
+        }
+
+        $seen = $candidates->column('ID');
+        foreach (SimilarFinder::singleton()->looksSame($file) as $match) {
+            if (! in_array((int) $match['file']->ID, array_map('intval', $seen), true)) {
+                $candidates->push($this->miniFile($match['file'], $match['identical'] ? 'Identical file' : 'Looks the same'));
+            }
+        }
+
+        return $this->html('Merge', [
+            'File' => $file,
+            'ID' => $file->ID,
+            'Name' => $file->Name,
+            'Candidates' => $candidates,
+            'PlanLink' => $this->Link('mergeplan'),
+        ]);
+    }
+
+    /**
+     * The dialog to pick another folder for a file.
+     */
+    public function moveform(HTTPRequest $request): HTTPResponse
+    {
+        $file = $this->fileFromRequest($request);
+        if (! $file instanceof File) {
+            return $this->notFound();
+        }
+
+        $clean = $this->isPublishedAndClean($file);
+
+        return $this->html('Move', [
+            'File' => $file,
+            'ID' => $file->ID,
+            'Name' => $file->Name,
+            'CanEdit' => $file->canEdit(),
+            'CurrentFolder' => $this->folderOf($file),
+            'IsClean' => $clean,
+            'PathLinkCount' => $this->countPathLinkOwners($file),
+            'FoldersLink' => $this->Link('folders'),
+            'SecurityID' => SecurityToken::inst()->getValue(),
+        ]);
+    }
+
+    /**
+     * Folders whose path contains the search text (for the "move" dialog), as JSON.
+     */
+    public function folders(HTTPRequest $request): HTTPResponse
+    {
+        if (! $this->canView()) {
+            return $this->notFound();
+        }
+
+        $term = trim(mb_substr((string) $request->getVar('q'), 0, 100), " \t\n\r\0\x0B/");
+        $found = [];
+        if ($term !== '') {
+            // a folder's path is worked out from its parents (it is not stored), so look for the last
+            // part of what was typed in the folder names, then check the whole path
+            $lastPart = (string) substr($term, (int) strrpos('/' . $term, '/'));
+            foreach (Folder::get()->filter('Name:PartialMatch', $lastPart)->limit(300) as $folder) {
+                $path = trim((string) $folder->getFilename(), '/');
+                if (stripos($path, $term) !== false && $folder->canView()) {
+                    $found[$path] = ['id' => (int) $folder->ID, 'path' => $path];
+                }
+            }
+
+            ksort($found, SORT_NATURAL | SORT_FLAG_CASE);
+            $found = array_slice(array_values($found), 0, 30);
+        }
+
+        return $this->json(['ok' => true, 'folders' => $found]);
+    }
+
+    /**
+     * Move a file to another folder (or to the top level when FolderID is 0).
+     *
+     * A published file with no unpublished changes is moved and published again, and links in text
+     * that use its path are changed to the new path. A file with unpublished changes is only moved
+     * as a draft: the live site keeps using the old place until the file is published.
+     */
+    public function movefile(HTTPRequest $request): HTTPResponse
+    {
+        if (! $this->postIsAllowed($request)) {
+            return $this->json(['ok' => false, 'message' => 'Please reload the page and try again (security token).'], 400);
+        }
+
+        $file = $this->fileFromRequest($request, true);
+        if (! $file instanceof File || ! $file->canEdit()) {
+            return $this->json(['ok' => false, 'message' => 'You can not change this file.'], 403);
+        }
+
+        $folderID = (int) $request->postVar('FolderID');
+        $folder = $folderID > 0 ? Folder::get()->byID($folderID) : null;
+        if ($folderID > 0 && (! $folder instanceof Folder || ! $folder->canEdit())) {
+            return $this->json(['ok' => false, 'message' => 'Please pick a folder you can add files to.'], 400);
+        }
+
+        if ((int) $file->ParentID === $folderID) {
+            return $this->json(['ok' => false, 'message' => 'The file is in that folder already.'], 400);
+        }
+
+        if (File::get()->filter(['ParentID' => $folderID, 'Name' => $file->Name])->exclude('ID', $file->ID)->exists()) {
+            return $this->json(['ok' => false, 'message' => 'A file called ' . $file->Name . ' is already in that folder. Merge the two files, or rename one first.'], 400);
+        }
+
+        $clean = $this->isPublishedAndClean($file);
+        $oldPath = (string) $file->getFilename();
+        $pathLinks = $clean ? FileMerger::singleton()->pathLinkHits($file) : [];
+
+        try {
+            $file->ParentID = $folderID;
+            $file->write();
+            if ($clean) {
+                $file->publishSingle();
+            }
+
+            $updated = $pathLinks === [] ? [] : FileMerger::singleton()->rewritePathLinks($file, $oldPath, $pathLinks);
+        } catch (Throwable $throwable) {
+            Injector::inst()->get(LoggerInterface::class)->error('Moving a file failed: ' . $throwable->getMessage(), ['exception' => $throwable]);
+
+            return $this->json(['ok' => false, 'message' => 'The file could not be moved. The details are in the error log.'], 500);
+        }
+
+        FileDetail::invalidate((int) $file->ID, false);
+        FileIndexer::singleton()->syncFile($file);
+        $message = 'Moved ' . $file->Name . ' to ' . ($folder instanceof Folder ? trim((string) $folder->getFilename(), '/') : 'the top level') . '.';
+        $message .= $clean
+            ? ($updated === [] ? '' : ' Updated ' . count($updated) . ' place(s) that linked to the old path.')
+            : ' It has unpublished changes, so it was only moved as a draft: publish it to move it on the live site (links to its old path will then break).';
+
+        return $this->json(['ok' => true, 'message' => $message, 'fileID' => (int) $file->ID]);
+    }
+
+    protected function isPublishedAndClean(File $file): bool
+    {
+        return $file->isPublished() && ! $file->isModifiedOnDraft();
+    }
+
+    /**
+     * Number of records with text that links to the file by its path.
+     */
+    protected function countPathLinkOwners(File $file): int
+    {
+        $owners = [];
+        foreach (FileMerger::singleton()->pathLinkHits($file) as $hit) {
+            $owners[$hit['class'] . '#' . $hit['id']] = true;
+        }
+
+        return count($owners);
+    }
+
+    /**
+     * Dry run: what would a merge change?
+     */
+    public function mergeplan(HTTPRequest $request): HTTPResponse
+    {
+        [$remove, $keep] = $this->requestedMergePair($request);
+        if (! $remove instanceof File || ! $keep instanceof File) {
+            return $this->html('MergePlan', ['Problems' => ArrayList::create([ArrayData::create(['Text' => 'Please pick a file to merge with.'])]), 'CanMerge' => false]);
+        }
+
+        $plan = FileMerger::singleton()->plan($remove, $keep);
+
+        return $this->html('MergePlan', $this->planData($plan, $remove, $keep));
+    }
+
+    public function mergefiles(HTTPRequest $request): HTTPResponse
+    {
+        if (! $this->postIsAllowed($request)) {
+            return $this->json(['ok' => false, 'message' => 'Please reload the page and try again (security token).'], 400);
+        }
+
+        [$remove, $keep] = $this->requestedMergePair($request, true);
+        if (! $remove instanceof File || ! $keep instanceof File || ! $request->postVar('Confirmed')) {
+            return $this->json(['ok' => false, 'message' => 'Please pick two files and tick the box to confirm.'], 400);
+        }
+
+        $result = FileMerger::singleton()->merge($remove, $keep);
+        SimilarFinder::reset();
+        $ok = $result['problems'] === [] && $result['deleted'];
+
+        return $this->json([
+            'ok' => $ok,
+            'message' => $ok ? 'Merged ' . $remove->Name . ' into ' . $keep->Name . '.' : implode(' ', $result['problems']),
+            'log' => $result['log'],
+            'id' => (int) $remove->ID,
+            'removed' => $result['deleted'],
+        ], $ok ? 200 : 400);
+    }
+
+    public function setsource(HTTPRequest $request): HTTPResponse
+    {
+        if (! $this->postIsAllowed($request)) {
+            return $this->json(['ok' => false, 'message' => 'Please reload the page and try again (security token).'], 400);
+        }
+
+        $file = $this->fileFromRequest($request, true);
+        $sourceID = (int) $request->postVar('SourceID');
+        if (! $file instanceof File || ! $file->canEdit() || ($sourceID > 0 && ! FileSource::get()->byID($sourceID))) {
+            return $this->json(['ok' => false, 'message' => 'You can not change this file.'], 403);
+        }
+
+        $wasClean = $file->isPublished() && ! $file->isModifiedOnDraft();
+        $file->SourceID = $sourceID;
+        $file->write();
+        // only the source changed, so keep a published file published
+        if ($wasClean) {
+            $file->publishSingle();
+        }
+
+        return $this->json(['ok' => true, 'message' => 'Source saved.']);
+    }
+
+    /**
+     * @return array<string, mixed> for the expanded part of a row
+     */
+    protected function detailData(File $file): array
+    {
+        $detail = FileScanner::singleton()->ensure($file);
+        $usage = UsageFinder::singleton()->forFiles([$file])[(int) $file->ID];
+
+        $sameName = ArrayList::create();
+        foreach (SimilarFinder::singleton()->sameName($file) as $other) {
+            $sameName->push($this->miniFile($other, ''));
+        }
+
+        $looksSame = ArrayList::create();
+        foreach (SimilarFinder::singleton()->looksSame($file) as $match) {
+            $looksSame->push($this->miniFile($match['file'], $match['identical'] ? 'Identical file' : 'Looks the same (difference ' . $match['distance'] . ' of 64)'));
+        }
+
+        $sources = ArrayList::create();
+        foreach (FileSource::get() as $source) {
+            $sources->push(ArrayData::create(['ID' => $source->ID, 'Title' => $source->Title, 'Selected' => (int) $file->SourceID === (int) $source->ID]));
+        }
+
+        $isImage = $file->appCategory() === 'image';
+        $isPdf = strtolower((string) $file->getExtension()) === 'pdf';
+
+        return $this->fileSummary($file, $detail) + [
+            'Info' => $this->infoList($file, $detail),
+            'Usage' => $this->usageList($usage['items']),
+            'UsageCount' => $usage['count'],
+            'UsageChecked' => $usage['checked'],
+            'OnlyInOrphans' => $detail instanceof FileDetail && $detail->OnlyInOrphans,
+            'ScannedInfo' => $detail instanceof FileDetail && $detail->Scanned ? 'Scanned ' . $this->withAgo((string) $detail->Scanned) : 'Not scanned yet',
+            'DraftChanges' => $this->draftChanges($file),
+            'SameName' => $sameName,
+            'LooksSame' => $looksSame,
+            'HasImageHash' => $detail instanceof FileDetail && $detail->ImageHash,
+            'Sources' => $sources,
+            'CanEdit' => $file->canEdit(),
+            'CanDelete' => $file->canDelete(),
+            'EditLink' => AssetAdmin::singleton()->getFileEditLink($file),
+            'DownloadLink' => $this->actionLink('download', (int) $file->ID),
+            'PreviewURL' => $file->exists() ? $file->getURL() : '',
+            'PreviewImage' => $this->largerThumbnail($file),
+            'PreviewKind' => $isImage ? 'image' : ($isPdf ? 'pdf' : 'other'),
+            'SecurityID' => SecurityToken::inst()->getValue(),
+        ];
+    }
+
+    /**
+     * @return ArrayList<ArrayData>
+     */
+    protected function infoList(File $file, ?FileDetail $detail): ArrayList
+    {
+        // read only here: it is changed with the "Change source" button
+        $info = [
+            'File ID' => '#' . (int) $file->ID,
+            'Title' => (string) $file->Title,
+            'Path' => $this->pathWithBoldName($file),
+            'Type' => strtoupper((string) $file->getExtension()) . ' (' . $file->appCategory() . ')',
+            'Size' => $file->exists() ? File::format_size((int) $file->getAbsoluteSize()) : 'missing from disk',
+            'Width x height' => $detail instanceof FileDetail && $detail->Width ? $detail->Width . ' x ' . $detail->Height . ' pixels' : '',
+            'Status' => $this->statusLabel($file),
+            'Last changed' => $this->withAgo((string) $file->LastEdited),
+            'Source' => DBField::create_field('HTMLFragment', '<span data-ao-source-current>' . Convert::raw2xml($this->sourceName($file)) . '</span>'),
+        ];
+        $list = ArrayList::create();
+        foreach ($info as $label => $value) {
+            if ((string) $value !== '') {
+                $list->push(ArrayData::create(['Label' => $label, 'Value' => $value]));
+            }
+        }
+
+        return $list;
+    }
+
+    /**
+     * @param array<int, array<string, mixed>> $items
+     * @return ArrayList<ArrayData>
+     */
+    protected function usageList(array $items): ArrayList
+    {
+        $list = ArrayList::create();
+        foreach ($items as $item) {
+            $stage = $item['draft'] && $item['live'] ? 'draft and live' : ($item['live'] ? 'live only' : 'draft only');
+            $page = $item['page'] ?? null;
+            $list->push(ArrayData::create([
+                'Orphan' => ! empty($item['orphan']),
+                'Type' => $item['type'],
+                'RecordID' => $item['id'] ?? '',
+                'Title' => $item['title'] ?: '(no title)',
+                'Link' => $item['link'],
+                'Via' => implode(', ', $item['via']),
+                'Stage' => $stage,
+                'PageTitle' => $page ? $page['title'] : '',
+                'PageLink' => $page ? $page['link'] : '',
+            ]));
+        }
+
+        return $list;
+    }
+
+    /**
+     * A file, in short, for the lists of same-name and similar files.
+     */
+    protected function miniFile(File $file, string $reason): ArrayData
+    {
+        $detail = FileDetail::get_for_file((int) $file->ID);
+        $folder = dirname((string) $file->getFilename());
+
+        return ArrayData::create([
+            'File' => $file,
+            'ID' => $file->ID,
+            'Name' => $file->Name,
+            'FolderPath' => $folder === '.' ? '(top level)' : $folder,
+            'SizeHuman' => $file->exists() ? File::format_size((int) $file->getAbsoluteSize()) : 'missing',
+            'Dimensions' => $detail instanceof FileDetail && $detail->Width ? $detail->Width . ' x ' . $detail->Height : '',
+            'UsageText' => $detail instanceof FileDetail && $detail->UsageChecked ? 'used ' . $detail->UsageCount . 'x' : 'usage not checked',
+            'Reason' => $reason,
+            'Status' => $this->statusLabel($file),
+            'PreviewURL' => $file->exists() ? $file->getURL() : '',
+        ]);
+    }
+
+    /**
+     * @param array<string, mixed> $plan
+     * @return array<string, mixed>
+     */
+    protected function planData(array $plan, File $remove, File $keep): array
+    {
+        $texts = static function (array $strings): ArrayList {
+            $list = ArrayList::create();
+            foreach ($strings as $string) {
+                $list->push(ArrayData::create(['Text' => $string]));
+            }
+
+            return $list;
+        };
+
+        return [
+            'Remove' => $this->miniFile($remove, ''),
+            'Keep' => $this->miniFile($keep, ''),
+            'Problems' => $texts($plan['problems']),
+            'Warnings' => $texts($plan['warnings']),
+            'Changes' => $this->usageList($plan['changes']),
+            'ChangeCount' => count($plan['changes']),
+            'CanMerge' => $plan['problems'] === [],
+            'RemoveID' => $remove->ID,
+            'KeepID' => $keep->ID,
+            'DownloadLink' => $this->actionLink('download', (int) $remove->ID),
+            'SecurityID' => SecurityToken::inst()->getValue(),
+        ];
+    }
+
+    /**
+     * @return array{0: ?File, 1: ?File} file to remove, file to keep
+     */
+    protected function requestedMergePair(HTTPRequest $request, bool $post = false): array
+    {
+        $get = static fn (string $key): int => (int) ($post ? $request->postVar($key) : $request->getVar($key));
+        if (! $this->canView()) {
+            return [null, null];
+        }
+
+        $remove = $get('RemoveID') > 0 ? File::get()->byID($get('RemoveID')) : null;
+        $keep = $get('KeepID') > 0 ? File::get()->byID($get('KeepID')) : null;
+
+        return [$remove, $keep];
+    }
+
+    protected function fileFromRequest(HTTPRequest $request, bool $post = false): ?File
+    {
+        if (! $this->canView()) {
+            return null;
+        }
+
+        $id = (int) ($post ? $request->postVar('ID') : $request->getVar('ID'));
+        $file = $id > 0 ? File::get()->byID($id) : null;
+        if (! $file instanceof File || $file instanceof Folder || ! $file->canView()) {
+            return null;
+        }
+
+        return $file;
+    }
+
+    protected function postIsAllowed(HTTPRequest $request): bool
+    {
+        return $this->canView() && $request->isPOST() && SecurityToken::inst()->checkRequest($request);
+    }
+
+    protected function actionLink(string $action, int $id): string
+    {
+        return $this->Link($action) . '?ID=' . $id;
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    protected function html(string $template, array $data): HTTPResponse
+    {
+        $body = (string) $this->customise($data)->renderWith(self::class . '_' . $template);
+
+        return HTTPResponse::create($body)->addHeader('Content-Type', 'text/html; charset=utf-8');
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    protected function json(array $data, int $status = 200): HTTPResponse
+    {
+        try {
+            $body = json_encode($data, JSON_THROW_ON_ERROR);
+        } catch (Throwable) {
+            $body = '{"ok":false,"message":"Unexpected error."}';
+        }
+
+        return HTTPResponse::create($body, $status)->addHeader('Content-Type', 'application/json');
+    }
+
+    protected function notFound(): HTTPResponse
+    {
+        return HTTPResponse::create('Not found', 404)->addHeader('Content-Type', 'text/plain');
+    }
+
+    /**
+     * The picture itself (not a thumbnail) for the expanded row. The page scales it down to fit.
+     */
+    protected function largerThumbnail(File $file): DBField
+    {
+        if ($file->exists() && $file->appCategory() === 'image' && ! in_array(strtolower((string) $file->getExtension()), ['tiff', 'tif', 'psd', 'bmp'], true)) {
+            return DBField::create_field('HTMLFragment', '<img class="ao-fullimg" src="' . Convert::raw2att($file->getURL()) . '" alt="' . Convert::raw2att((string) $file->Title) . '" loading="lazy">');
+        }
+
+        return DBField::create_field('HTMLFragment', (string) $file->CMSThumbnail()->forTemplate());
+    }
+
+    /**
+     * The folder as plain text and the file name in bold: "Folder/Sub/<strong>name.jpg</strong>".
+     */
+    protected function pathWithBoldName(File $file): DBField
+    {
+        $path = trim((string) $file->getFilename(), '/');
+        $folder = dirname($path) === '.' ? '' : dirname($path) . '/';
+
+        return DBField::create_field('HTMLFragment', Convert::raw2xml($folder) . '<strong>' . Convert::raw2xml(basename($path)) . '</strong>');
+    }
+
+    protected function sourceName(File $file): string
+    {
+        return (int) $file->SourceID > 0 && $file->Source()->exists() ? (string) $file->Source()->Title : '(not set)';
+    }
+
+    /**
+     * "2026-12-20 10:30:00 (3 days ago)"
+     */
+    protected function withAgo(string $dateTime): string
+    {
+        if ($dateTime === '') {
+            return '';
+        }
+
+        return $dateTime . ' (' . DBDatetime::create_field('Datetime', $dateTime)->Ago() . ')';
+    }
+
+    /**
+     * What is different between the draft and the published version of a file, in plain words.
+     * Files get "unpublished changes" when anything about them is saved but not published, most
+     * often when a file is moved to another folder or renamed in the Files section.
+     *
+     * @return ArrayList<ArrayData> one line per change; empty when there are no unpublished changes
+     */
+    protected function draftChanges(File $file): ArrayList
+    {
+        $lines = ArrayList::create();
+        if (! $file->isPublished() || ! $file->isModifiedOnDraft()) {
+            return $lines;
+        }
+
+        $add = static function (string $text) use ($lines): void {
+            $lines->push(ArrayData::create(['Text' => $text]));
+        };
+        $live = Versioned::get_by_stage(File::class, Versioned::LIVE)->byID((int) $file->ID);
+        if (! $live instanceof File) {
+            $add('The published version could not be loaded to compare.');
+
+            return $lines;
+        }
+
+        $liveFolder = $this->folderOf($live);
+        $draftFolder = $this->folderOf($file);
+        if ((int) $live->ParentID !== (int) $file->ParentID) {
+            $add('Moved to another folder: published in "' . $liveFolder . '", draft is in "' . $draftFolder . '". The live site keeps using the published location (' . $live->getFilename() . ') until the file is published.');
+        } elseif ($liveFolder !== $draftFolder) {
+            $add('The folder it is in was renamed or moved: published path "' . $live->getFilename() . '", draft path "' . $file->getFilename() . '". The live site keeps using the published path until the file is published.');
+        }
+
+        if ((string) $live->Name !== (string) $file->Name) {
+            $add('Renamed: published as "' . $live->Name . '", draft is "' . $file->Name . '".');
+        }
+
+        if ((string) $live->Title !== (string) $file->Title) {
+            $add('Title changed: published as "' . $live->Title . '", draft is "' . $file->Title . '".');
+        }
+
+        if ((string) $live->getHash() !== (string) $file->getHash()) {
+            $add('The file itself has been replaced with a different one.');
+        }
+
+        if ((int) $live->ShowInSearch !== (int) $file->ShowInSearch) {
+            $add('"Show in search" changed.');
+        }
+
+        if ($live->CanViewType !== $file->CanViewType || $live->CanEditType !== $file->CanEditType) {
+            $add('Who can view or edit it changed.');
+        }
+
+        if ($lines->count() === 0) {
+            $add('The file was saved again as a draft with nothing different in the name, title, folder, file or permissions that we compare. It only has a newer draft version than the published one (for example after a save or a move that was undone).');
+        }
+
+        return $lines;
+    }
+
+    /**
+     * The folder as that version of the file records it (its own file path), not as the folder
+     * is now.
+     */
+    protected function folderOf(File $file): string
+    {
+        $folder = dirname(trim((string) $file->getFilename(), '/'));
+
+        return $folder === '.' ? 'top level' : $folder;
+    }
+
+    protected function statusLabel(File $file): string
+    {
+        if (! $file->isPublished()) {
+            return 'Draft only';
+        }
+
+        return $file->isModifiedOnDraft() ? 'Published, unpublished changes' : 'Published';
+    }
+}

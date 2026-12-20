@@ -1,0 +1,504 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Sunnysideup\AssetsOverview\Model;
+
+use Override;
+use SilverStripe\Assets\File;
+use SilverStripe\Core\ClassInfo;
+use SilverStripe\Core\Convert;
+use SilverStripe\Core\Flushable;
+use SilverStripe\Forms\DropdownField;
+use SilverStripe\Forms\TextField;
+use SilverStripe\ORM\DataObject;
+use SilverStripe\ORM\DB;
+use SilverStripe\ORM\FieldType\DBField;
+use SilverStripe\Security\Permission;
+use Sunnysideup\AssetsOverview\Api\FileIndexer;
+use Sunnysideup\YesNoAnyFilter\FixBooleanSearchAsExtension;
+use Throwable;
+
+/**
+ * Throw-away table behind the file browser: ONE ROW FOR EVERY FILE, whether it is in the
+ * database, on disk, or both. Everything worth filtering and sorting on is stored here
+ * (copied from the file where needed), so the browser is a plain GridField.
+ *
+ * It is a cache: not versioned, safe to empty, rebuilt by the browser and the scan task.
+ * Usage is kept until the file changes (see FileExtension) or until a flush.
+ *
+ * @property string $Name
+ * @property string $Title
+ * @property string $Path path from the assets folder (as the database knows it)
+ * @property string $DiskPath path on disk from the assets folder (differs for protected files)
+ * @property string $Folder
+ * @property string $Extension
+ * @property string $Category
+ * @property bool $InDatabase
+ * @property bool $OnDisk
+ * @property string $Status
+ * @property bool $HasSource
+ * @property bool $IsLarge
+ * @property bool $IsScanned
+ * @property bool $HasSameName
+ * @property bool $HasDuplicate
+ * @property bool $HasLookalike
+ * @property bool $OnlyInOrphans
+ * @property string $UsageState
+ * @property int $SizeBytes
+ * @property int $Width
+ * @property int $Height
+ * @property string $ContentHash
+ * @property string $ImageHash
+ * @property string $AvgColor
+ * @property int $ColorSortKey
+ * @property string $Scanned
+ * @property string $UsageJSON
+ * @property int $UsageCount
+ * @property string $UsageChecked
+ * @property int $SameNameCount
+ * @property int $DuplicateCount
+ * @property int $LooksSameCount
+ * @property int $FileID
+ * @property int $SourceID
+ * @method File File()
+ * @method FileSource Source()
+ */
+class FileDetail extends DataObject implements Flushable
+{
+    private static string $table_name = 'AssetsOverview_FileDetail';
+
+    private static string $singular_name = 'File';
+
+    private static string $plural_name = 'Files';
+
+    private static array $db = [
+        'Name' => 'Varchar(255)',
+        'Title' => 'Varchar(255)',
+        'Path' => 'Varchar(500)',
+        'DiskPath' => 'Varchar(500)',
+        'Folder' => 'Varchar(500)',
+        'Extension' => 'Varchar(20)',
+        'Category' => 'Varchar(20)',
+        'InDatabase' => 'Boolean(1)',
+        'OnDisk' => 'Boolean(1)',
+        'Status' => 'Varchar(20)',
+        'HasSource' => 'Boolean',
+        'IsLarge' => 'Boolean',
+        'IsScanned' => 'Boolean',
+        'HasSameName' => 'Boolean',
+        'HasDuplicate' => 'Boolean',
+        'HasLookalike' => 'Boolean',
+        'OnlyInOrphans' => 'Boolean',
+        'UsageState' => 'Varchar(10)',
+        'SizeBytes' => 'Int',
+        'Width' => 'Int',
+        'Height' => 'Int',
+        'ContentHash' => 'Varchar(64)',
+        'ImageHash' => 'Varchar(32)',
+        'AvgColor' => 'Varchar(7)',
+        'ColorSortKey' => 'Int',
+        'Scanned' => 'Datetime',
+        'UsageJSON' => 'Text',
+        'UsageCount' => 'Int',
+        'UsageChecked' => 'Datetime',
+        'SameNameCount' => 'Int',
+        'DuplicateCount' => 'Int',
+        'LooksSameCount' => 'Int',
+    ];
+
+    private static array $has_one = [
+        'File' => File::class,
+        'Source' => FileSource::class,
+    ];
+
+    private static array $indexes = [
+        'FileID' => true,
+        'Path' => true,
+        'Name' => true,
+        'Extension' => true,
+        'SizeBytes' => true,
+        'ColorSortKey' => true,
+        'ImageHash' => true,
+        'ContentHash' => true,
+    ];
+
+    private static string $default_sort = '"Name" ASC';
+
+    // no hidden "General Search" field in the filter form: Keyword does that job
+    private static string $general_search_field_name = '';
+
+    private static array $casting = [
+        'ThumbCell' => 'HTMLFragment',
+        'NameCell' => 'HTMLFragment',
+        'FlagsCell' => 'HTMLFragment',
+        'SizeCell' => 'HTMLFragment',
+        'ColourCell' => 'HTMLFragment',
+        'UsedCell' => 'HTMLFragment',
+        'SourceCell' => 'HTMLFragment',
+    ];
+
+    /**
+     * The filters in the GridField header. Any of these can be combined.
+     * "Keyword" looks in the file name and the title.
+     */
+    private static array $searchable_fields = [
+        'Keyword' => ['title' => 'Keyword (name or title)', 'filter' => 'PartialMatchFilter', 'field' => TextField::class, 'match_any' => ['Name', 'Title']],
+        'Extension' => ['filter' => 'ExactMatchFilter', 'title' => 'File type (extension)'],
+        'Category' => ['filter' => 'ExactMatchFilter', 'title' => 'Kind of file'],
+        'Folder' => ['filter' => 'ExactMatchFilter', 'title' => 'Folder (number of files in it)'],
+        'InDatabase' => ['filter' => 'ExactMatchFilter', 'title' => 'In the database'],
+        'OnDisk' => ['filter' => 'ExactMatchFilter', 'title' => 'On disk'],
+        'Status' => ['filter' => 'ExactMatchFilter', 'title' => 'Publish status'],
+        'HasSource' => ['filter' => 'ExactMatchFilter', 'title' => 'Has a source'],
+        'SourceID' => ['filter' => 'ExactMatchFilter', 'title' => 'Source', 'field' => DropdownField::class],
+        'UsageState' => ['filter' => 'ExactMatchFilter', 'title' => 'Used anywhere (files already checked)'],
+        'HasSameName' => ['filter' => 'ExactMatchFilter', 'title' => 'Another file has the same name'],
+        'HasDuplicate' => ['filter' => 'ExactMatchFilter', 'title' => 'Identical file exists'],
+        'HasLookalike' => ['filter' => 'ExactMatchFilter', 'title' => 'Look-alike image exists'],
+        'OnlyInOrphans' => ['filter' => 'ExactMatchFilter', 'title' => 'Only used in blocks that are on no page'],
+        'IsLarge' => ['filter' => 'ExactMatchFilter', 'title' => 'Large file'],
+        'IsScanned' => ['filter' => 'ExactMatchFilter', 'title' => 'Scanned (size, colour, look-alikes)'],
+    ];
+
+    /**
+     * Usage is saved in this table and kept across flushes (a flush happens on every deploy, and
+     * looking usage up for thousands of files is slow). It is dropped when the file changes, and
+     * the overnight task looks it up again. Set this to true to also drop it on every flush.
+     */
+    private static bool $clear_usage_on_flush = false;
+
+    public static function flush(): void
+    {
+        try {
+            if (static::config()->get('clear_usage_on_flush') && DB::is_active() && ClassInfo::hasTable(static::config()->get('table_name'))) {
+                static::clear_all_usage();
+            }
+        } catch (Throwable) {
+            // flush must never break a request (e.g. database not ready yet)
+        }
+    }
+
+    public static function clear_all_usage(): void
+    {
+        DB::query(
+            'UPDATE "' . static::config()->get('table_name') . '" SET "UsageJSON" = NULL, "UsageChecked" = NULL, "UsageCount" = 0, "UsageState" = \'\', "OnlyInOrphans" = 0'
+        );
+    }
+
+    public static function get_for_file(int $fileID): ?self
+    {
+        return $fileID > 0 ? static::get()->filter('FileID', $fileID)->first() : null;
+    }
+
+    /**
+     * Forget what we know about one file.
+     *
+     * @param bool $hashChanged the file content changed, so hash, size etc. are old too
+     */
+    public static function invalidate(int $fileID, bool $hashChanged): void
+    {
+        if ($fileID <= 0 || ! ClassInfo::hasTable(static::config()->get('table_name'))) {
+            return;
+        }
+
+        $set = '"UsageJSON" = NULL, "UsageChecked" = NULL, "UsageCount" = 0, "UsageState" = \'\', "OnlyInOrphans" = 0';
+        if ($hashChanged) {
+            $set .= ', "ContentHash" = NULL, "Scanned" = NULL, "IsScanned" = 0';
+        }
+
+        DB::prepared_query(
+            'UPDATE "' . static::config()->get('table_name') . '" SET ' . $set . ' WHERE "FileID" = ?',
+            [$fileID]
+        );
+    }
+
+    public static function forget(int $fileID): void
+    {
+        if ($fileID > 0 && ClassInfo::hasTable(static::config()->get('table_name'))) {
+            DB::prepared_query(
+                'DELETE FROM "' . static::config()->get('table_name') . '" WHERE "FileID" = ?',
+                [$fileID]
+            );
+        }
+    }
+
+    /**
+     * Keep the yes / no columns that the filters use in step with the details they come from.
+     */
+    #[Override]
+    protected function onBeforeWrite()
+    {
+        parent::onBeforeWrite();
+        $indexer = FileIndexer::singleton();
+        $this->HasSource = (int) $this->SourceID > 0;
+        $this->IsScanned = (bool) $this->ContentHash || (! $this->InDatabase && $this->SizeBytes > 0);
+        $this->IsLarge = (int) $this->SizeBytes >= (int) $indexer->config()->get('warn_size_bytes');
+        $this->UsageState = $this->UsageChecked ? ((int) $this->UsageCount > 0 ? 'used' : 'unused') : '';
+        if (! $this->Category) {
+            $this->Category = $indexer->categoryFor((string) $this->Extension);
+        }
+    }
+
+    public function getUsageItems(): ?array
+    {
+        if (! $this->UsageChecked || ! $this->UsageJSON) {
+            return null;
+        }
+
+        $data = json_decode((string) $this->UsageJSON, true);
+
+        return is_array($data) ? $data : null;
+    }
+
+    // ---- what the GridField shows --------------------------------------------------
+
+    public function getThumbCell(): DBField
+    {
+        $file = $this->FileID ? $this->File() : null;
+        if ($file instanceof File && $file->exists()) {
+            return $this->html((string) $file->CMSThumbnail()->forTemplate());
+        }
+
+        return $this->html('<span class="ao-nothumb font-icon-p-attachment" aria-hidden="true"></span>');
+    }
+
+    public function getNameCell(): DBField
+    {
+        $title = $this->Title ?: $this->Name;
+
+        return $this->html(
+            '<strong class="ao-name">' . Convert::raw2xml($title) . '</strong>'
+            . '<small class="ao-path">' . Convert::raw2xml($this->Path ?: $this->DiskPath) . '</small>'
+        );
+    }
+
+    public function getFlagsCell(): DBField
+    {
+        $config = FileIndexer::singleton()->config();
+        $icons = [];
+        $add = static function (string $icon, string $class, string $label, int $count = 0) use (&$icons): void {
+            $icons[] = '<span class="ao-icon ' . $class . '" title="' . Convert::raw2att($label) . '"><span class="' . $icon . '" aria-hidden="true"></span>'
+                . ($count > 0 ? '<span class="ao-icon__count">' . $count . '</span>' : '')
+                . '<span class="ao-sr">' . Convert::raw2xml($label) . '</span></span>';
+        };
+
+        if (! $this->InDatabase) {
+            $add('font-icon-database', 'ao-icon--bad', 'On disk but not in the database');
+        }
+
+        if ($this->InDatabase && ! $this->OnDisk) {
+            $add('font-icon-attention', 'ao-icon--bad', 'In the database but missing from disk');
+        }
+
+        if ($this->UsageState === 'unused') {
+            $add('font-icon-block', 'ao-icon--warn', 'Not used anywhere that we could find');
+        } elseif ($this->UsageState === 'used') {
+            $add('font-icon-link', 'ao-icon--ok', 'Used in ' . $this->UsageCount . ' place(s)', (int) $this->UsageCount);
+        }
+
+        if ($this->OnlyInOrphans) {
+            $add('font-icon-attention', 'ao-icon--bad', 'Only used in blocks that are on no page, so not really in use');
+        }
+
+        if ($this->SameNameCount > 0) {
+            $add('font-icon-page-multiple', 'ao-icon--warn', $this->SameNameCount . ' other file(s) with the same name', (int) $this->SameNameCount);
+        }
+
+        if ($this->DuplicateCount > 0) {
+            $add('font-icon-clone', 'ao-icon--warn', $this->DuplicateCount . ' identical copy/copies of this file', (int) $this->DuplicateCount);
+        }
+
+        if ($this->LooksSameCount > 0) {
+            $add('font-icon-image', 'ao-icon--warn', $this->LooksSameCount . ' other image(s) that look the same', (int) $this->LooksSameCount);
+        }
+
+        if ($this->SizeBytes >= (int) $config->get('bad_size_bytes')) {
+            $add('font-icon-attention', 'ao-icon--bad', 'Very large file');
+        } elseif ($this->SizeBytes >= (int) $config->get('warn_size_bytes')) {
+            $add('font-icon-attention', 'ao-icon--warn', 'Large file');
+        }
+
+        if (max((int) $this->Width, (int) $this->Height) >= (int) $config->get('warn_dimension')) {
+            $add('font-icon-icon-enlarge', 'ao-icon--warn', 'Very large image (' . $this->Width . ' x ' . $this->Height . ' pixels)');
+        }
+
+        if ($this->InDatabase && $this->Status !== 'published' && $this->Status !== '') {
+            $add('font-icon-eye-with-line', 'ao-icon--muted', $this->getStatusLabel());
+        }
+
+        if ($this->HasSource) {
+            $add('font-icon-flag', 'ao-icon--muted', 'Source: ' . $this->Source()->Title);
+        }
+
+        return $this->html('<span class="ao-icons">' . implode('', $icons) . '</span>');
+    }
+
+    public function getSizeCell(): DBField
+    {
+        if (! $this->OnDisk) {
+            return $this->html('-');
+        }
+
+        $config = FileIndexer::singleton()->config();
+        $class = $this->SizeBytes >= (int) $config->get('bad_size_bytes') ? 'ao-size--bad' : ($this->SizeBytes >= (int) $config->get('warn_size_bytes') ? 'ao-size--warn' : '');
+        $size = $this->IsScanned || $this->SizeBytes > 0 ? File::format_size($this->SizeBytes) : '?';
+
+        return $this->html(
+            '<span class="ao-size ' . $class . '">' . Convert::raw2xml($size) . '</span>'
+            . ($this->Width && $this->Height ? '<small class="ao-dims">' . (int) $this->Width . ' x ' . (int) $this->Height . '</small>' : '')
+        );
+    }
+
+    public function getColourCell(): DBField
+    {
+        return $this->html(
+            $this->AvgColor
+                ? '<span class="ao-swatch" style="background:' . Convert::raw2att($this->AvgColor) . '" title="Average colour ' . Convert::raw2att($this->AvgColor) . '"></span>'
+                : ''
+        );
+    }
+
+    public function getStatusLabel(): string
+    {
+        return match ($this->Status) {
+            'published' => 'Published',
+            'modified' => 'Published, unpublished changes',
+            'draft' => 'Draft only',
+            default => $this->InDatabase ? '' : 'Not in the database',
+        };
+    }
+
+    /**
+     * The source, as a list that saves when you pick one (see the admin JavaScript, which posts to the
+     * same "setsource" action as the list in the expanded row). Files that are not in the database have none.
+     */
+    public function getSourceCell(): DBField
+    {
+        if (! $this->InDatabase || (int) $this->FileID <= 0) {
+            return $this->html('');
+        }
+
+        static $options = null;
+        $options ??= FileSource::get()->map('ID', 'Title')->toArray();
+        $html = '<option value="0">(not set)</option>';
+        foreach ($options as $id => $title) {
+            $html .= '<option value="' . (int) $id . '"' . ((int) $id === (int) $this->SourceID ? ' selected' : '') . '>' . Convert::raw2xml((string) $title) . '</option>';
+        }
+
+        return $this->html(
+            '<select class="ao-source-inline" data-ao-source-inline data-ao-file="' . (int) $this->FileID . '" aria-label="Source of ' . Convert::raw2att((string) $this->Name) . '">' . $html . '</select>'
+            . '<span class="ao-saved ao-inline-message" data-ao-inline-message aria-live="polite"></span>'
+        );
+    }
+
+    public function getSourceName(): string
+    {
+        return $this->SourceID ? (string) $this->Source()->Title : '';
+    }
+
+    public function getUsedCell(): DBField
+    {
+        if ($this->UsageState === '') {
+            return $this->html('<span class="ao-muted" title="Not looked up yet. Open this row, or run the overnight scan task.">not checked</span>');
+        }
+
+        return $this->html((string) (int) $this->UsageCount);
+    }
+
+    /**
+     * The filter header builds its inputs from here: swap the plain text inputs for lists of real
+     * choices. Every list starts with "(Any)", which is the default (the filter is not used).
+     * Yes / no lists come from the yes-no-any-filter module.
+     */
+    #[Override]
+    public function scaffoldSearchFields($_params = null)
+    {
+        $fields = parent::scaffoldSearchFields($_params);
+        $yesNo = FixBooleanSearchAsExtension::dropdown_source_for_boolean_fields();
+        $any = ['' => $yesNo[''] ?? '(Any)'];
+        $replace = function (string $name, array $options) use ($fields, $any): void {
+            $old = $fields->dataFieldByName($name);
+            if ($old) {
+                $fields->replaceField($name, DropdownField::create($name, $old->Title(), $any + $options)->setValue(''));
+            }
+        };
+
+        $replace('Extension', $this->distinctValues('Extension'));
+        $replace('Category', $this->distinctValues('Category'));
+        $replace('Folder', $this->foldersWithCounts());
+        $replace('Status', ['published' => 'Published', 'modified' => 'Published, unpublished changes', 'draft' => 'Draft only']);
+        $replace('SourceID', FileSource::get()->map('ID', 'Title')->toArray());
+        $replace('UsageState', ['used' => 'Used', 'unused' => 'Not used']);
+        foreach (['InDatabase', 'OnDisk', 'HasSource', 'HasSameName', 'HasDuplicate', 'HasLookalike', 'OnlyInOrphans', 'IsLarge', 'IsScanned'] as $name) {
+            $replace($name, array_diff_key($yesNo, ['' => true]));
+        }
+
+        return $fields;
+    }
+
+    /**
+     * Folder (path) => "Folder (number of files in it)", A to Z. Only the files directly in a folder
+     * are counted: a folder's sub folders are listed (and counted) on their own.
+     *
+     * @return array<string, string>
+     */
+    protected function foldersWithCounts(): array
+    {
+        $folders = [];
+        foreach (DB::query('SELECT "Folder", COUNT(*) AS "Total" FROM "' . static::config()->get('table_name') . '" WHERE "Folder" IS NOT NULL AND "Folder" <> \'\' GROUP BY "Folder"') as $row) {
+            $folders[(string) $row['Folder']] = (int) $row['Total'];
+        }
+
+        uksort($folders, static fn (string $a, string $b): int => strcasecmp($a, $b));
+        $top = FileIndexer::TOP_LEVEL_FOLDER;
+        $options = [];
+        foreach ($folders as $folder => $total) {
+            $options[$folder] = ($folder === $top ? '(top level, no folder)' : $folder) . ' (' . $total . ')';
+        }
+
+        return $options;
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    protected function distinctValues(string $column): array
+    {
+        $values = [];
+        foreach (DB::query('SELECT DISTINCT "' . $column . '" FROM "' . static::config()->get('table_name') . '" WHERE "' . $column . '" <> \'\' ORDER BY "' . $column . '"') as $row) {
+            $values[(string) $row[$column]] = (string) $row[$column];
+        }
+
+        return $values;
+    }
+
+    protected function html(string $html): DBField
+    {
+        return DBField::create_field('HTMLFragment', $html);
+    }
+
+    #[Override]
+    public function canView($member = null)
+    {
+        return (bool) Permission::check('ADMIN', 'any', $member);
+    }
+
+    #[Override]
+    public function canEdit($member = null)
+    {
+        return false;
+    }
+
+    #[Override]
+    public function canCreate($member = null, $context = [])
+    {
+        return false;
+    }
+
+    #[Override]
+    public function canDelete($member = null)
+    {
+        return false;
+    }
+}

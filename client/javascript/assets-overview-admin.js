@@ -1,0 +1,532 @@
+/**
+ * File browser (admin/assets-browser).
+ *
+ * Plain JavaScript, no build step. Everything is delegated from the document, so it keeps
+ * working when the CMS swaps the GridField or the page content in (pjax / ajax paging).
+ *
+ * The server sends ready-made, escaped HTML for the expanded rows and dialogs. Anything built
+ * here uses textContent / DOM methods, never innerHTML with data.
+ */
+(function () {
+    'use strict';
+
+    if (window.assetsOverviewAdminLoaded) {
+        return;
+    }
+    window.assetsOverviewAdminLoaded = true;
+
+    /** @type {HTMLDialogElement|null} */
+    let dialog = null;
+    /** True when the page needs reloading after the dialog closes (a merge changed other rows). */
+    let reloadOnClose = false;
+
+    /**
+     * @returns {HTMLElement|null} the element with the endpoint address and security token
+     */
+    function root() {
+        return document.querySelector('.ao');
+    }
+
+    /**
+     * @param {string} action e.g. "detail"
+     * @param {Object<string, string|number>} [params] query string values
+     * @returns {string}
+     */
+    function actionUrl(action, params) {
+        const base = root() ? root().dataset.aoUrl : '/admin/assets-browser';
+        const query = new URLSearchParams(params || {}).toString();
+        return base + '/' + action + (query ? '?' + query : '');
+    }
+
+    /**
+     * @returns {FormData} a form body that carries the security token
+     */
+    function tokenData() {
+        const data = new FormData();
+        data.append('SecurityID', root() ? root().dataset.aoToken : '');
+        return data;
+    }
+
+    /**
+     * @param {string} url
+     * @returns {Promise<string>} the response text
+     */
+    async function getText(url) {
+        const response = await fetch(url, {
+            credentials: 'same-origin',
+            headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        });
+        if (!response.ok) {
+            throw new Error('Request failed (' + response.status + ')');
+        }
+        return response.text();
+    }
+
+    /**
+     * @param {string} action
+     * @param {FormData} data
+     * @returns {Promise<Object>} parsed JSON (also for error statuses)
+     */
+    async function postJson(action, data) {
+        const response = await fetch(actionUrl(action), {
+            method: 'POST',
+            body: data,
+            credentials: 'same-origin',
+            headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        });
+        try {
+            return await response.json();
+        } catch (e) {
+            return { ok: false, message: 'Unexpected response (' + response.status + ')' };
+        }
+    }
+
+    /**
+     * @returns {HTMLDialogElement}
+     */
+    function getDialog() {
+        if (dialog && document.body.contains(dialog)) {
+            return dialog;
+        }
+        dialog = document.createElement('dialog');
+        dialog.className = 'ao-dialog';
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.className = 'ao-dialog__close btn btn-outline-secondary btn-sm';
+        close.textContent = 'Close';
+        close.setAttribute('data-ao-close', '');
+        const content = document.createElement('div');
+        content.className = 'ao-dialog__content';
+        dialog.append(close, content);
+        dialog.addEventListener('close', () => {
+            if (reloadOnClose) {
+                window.location.reload();
+            }
+        });
+        document.body.appendChild(dialog);
+        return dialog;
+    }
+
+    /**
+     * @param {Node|string} content a node, or trusted server HTML
+     */
+    function openDialog(content) {
+        const element = getDialog();
+        const holder = element.querySelector('.ao-dialog__content');
+        holder.textContent = '';
+        if (typeof content === 'string') {
+            holder.innerHTML = content;
+        } else {
+            holder.appendChild(content);
+        }
+        if (!element.open) {
+            element.showModal();
+        }
+    }
+
+    /**
+     * @param {string} url
+     * @param {string} kind image | pdf | other
+     * @param {string} name
+     */
+    function openPreview(url, kind, name) {
+        const wrap = document.createElement('div');
+        wrap.className = 'ao-preview';
+        const title = document.createElement('h3');
+        title.textContent = name;
+        wrap.appendChild(title);
+        if (kind === 'image') {
+            const img = document.createElement('img');
+            img.src = url;
+            img.alt = name;
+            wrap.appendChild(img);
+        } else if (kind === 'pdf') {
+            const frame = document.createElement('iframe');
+            frame.src = url;
+            frame.title = name;
+            wrap.appendChild(frame);
+        } else {
+            const note = document.createElement('p');
+            note.textContent = 'No preview for this type of file. Use download instead.';
+            wrap.appendChild(note);
+        }
+        openDialog(wrap);
+    }
+
+    /**
+     * @param {HTMLElement} row a GridField row (tr)
+     * @returns {HTMLElement|null} the expanded row under it, if there is one
+     */
+    function expandedRowOf(row) {
+        const next = row.nextElementSibling;
+        return next && next.classList.contains('ao-expanded') ? next : null;
+    }
+
+    /**
+     * Expand or collapse a GridField row. The details are fetched the first time only.
+     *
+     * @param {HTMLElement} row a tr.ss-gridfield-item
+     */
+    async function toggleRow(row) {
+        const button = row.querySelector('.ao-expand');
+        if (!button) {
+            return;
+        }
+        const existing = expandedRowOf(row);
+        const open = button.getAttribute('aria-expanded') === 'true';
+        button.setAttribute('aria-expanded', open ? 'false' : 'true');
+        row.classList.toggle('ao-row--open', !open);
+        if (existing) {
+            existing.hidden = open;
+            return;
+        }
+
+        const expanded = document.createElement('tr');
+        expanded.className = 'ao-expanded';
+        const cell = document.createElement('td');
+        cell.colSpan = row.children.length;
+        cell.textContent = 'Loading...';
+        expanded.appendChild(cell);
+        row.after(expanded);
+        const fileId = button.dataset.aoFile;
+        const url = fileId && fileId !== '0'
+            ? actionUrl('detail', { ID: fileId })
+            : actionUrl('diskdetail', { ID: button.dataset.aoDetail });
+        try {
+            cell.innerHTML = await getText(url);
+        } catch (e) {
+            cell.textContent = 'Could not load the details. ' + e.message;
+        }
+    }
+
+    /**
+     * @param {Element} element anything inside an expanded row or dialog
+     * @returns {string|undefined} the file ID
+     */
+    function fileId(element) {
+        const holder = element.closest('[data-ao-id]');
+        return holder ? holder.dataset.aoId : undefined;
+    }
+
+    /**
+     * Remove the row(s) of a file from the list.
+     *
+     * @param {string|number} id file ID
+     */
+    function removeRowOfFile(id) {
+        const button = document.querySelector('.ao-grid .ao-expand[data-ao-file="' + id + '"]');
+        const row = button ? button.closest('tr') : null;
+        if (row) {
+            const expanded = expandedRowOf(row);
+            if (expanded) {
+                expanded.remove();
+            }
+            row.remove();
+        }
+    }
+
+    /**
+     * @param {string} action confirmdelete | mergeform
+     * @param {string} id
+     */
+    async function openDialogFor(action, id) {
+        try {
+            openDialog(await getText(actionUrl(action, { ID: id })));
+        } catch (e) {
+            openDialog(document.createTextNode('Could not open this. ' + e.message));
+        }
+    }
+
+    /**
+     * Works out which file is kept and which is deleted, then shows the dry run.
+     *
+     * @param {HTMLElement} merge the merge form container
+     */
+    async function showMergePlan(merge) {
+        const result = merge.querySelector('[data-ao-plan-result]');
+        const picked = merge.querySelector('input[name="Other"]:checked');
+        const typed = merge.querySelector('input[name="OtherID"]').value.trim();
+        const other = typed || (picked ? picked.value : '');
+        if (!/^\d+$/.test(other)) {
+            result.textContent = 'Please pick a file, or type a file ID.';
+            return;
+        }
+        const thisId = merge.dataset.aoId;
+        const keepOther = merge.querySelector('input[name="Direction"]:checked').value === 'keep-other';
+        const params = keepOther ? { RemoveID: thisId, KeepID: other } : { RemoveID: other, KeepID: thisId };
+        result.textContent = 'Checking everything that uses these files...';
+        try {
+            result.innerHTML = await getText(actionUrl('mergeplan', params));
+        } catch (e) {
+            result.textContent = 'Could not work out the changes. ' + e.message;
+        }
+    }
+
+    /**
+     * Show the folders that match what was typed in the "move" dialog as radio buttons.
+     *
+     * @param {HTMLInputElement} input the search box
+     */
+    async function searchFolders(input) {
+        const form = input.closest('form');
+        const results = form.querySelector('[data-ao-folder-results]');
+        const term = input.value.trim();
+        results.textContent = '';
+        if (term === '') {
+            return;
+        }
+        let data;
+        try {
+            const response = await fetch(form.dataset.aoFolders + '?' + new URLSearchParams({ q: term }), {
+                credentials: 'same-origin',
+                headers: { 'X-Requested-With': 'XMLHttpRequest' },
+            });
+            data = await response.json();
+        } catch (e) {
+            results.textContent = 'Could not look for folders.';
+            return;
+        }
+        if (input.value.trim() !== term) {
+            return; // the person has typed more since
+        }
+        if (!data.folders || data.folders.length === 0) {
+            results.textContent = 'No folders found.';
+            return;
+        }
+        data.folders.forEach((folder) => {
+            const label = document.createElement('label');
+            label.className = 'ao-candidate';
+            const radio = document.createElement('input');
+            radio.type = 'radio';
+            radio.name = 'FolderID';
+            radio.value = String(folder.id);
+            radio.required = true;
+            label.append(radio, ' ' + folder.path);
+            results.appendChild(label);
+        });
+    }
+
+    /**
+     * Delete / merge forms post here.
+     *
+     * @param {HTMLFormElement} form
+     */
+    async function submitForm(form) {
+        const message = form.querySelector('[data-ao-message]');
+        const button = form.querySelector('button[type="submit"]');
+        button.disabled = true;
+        message.textContent = 'Working...';
+        const result = await postJson(form.dataset.aoPost, new FormData(form));
+        message.textContent = result.message || '';
+        if (!result.ok) {
+            button.disabled = false;
+            return;
+        }
+        if (form.dataset.aoPost === 'mergefiles' || form.dataset.aoPost === 'movefile') {
+            reloadOnClose = true;
+        } else if (result.id) {
+            removeRowOfFile(result.id);
+        }
+        form.querySelectorAll('input, button').forEach((element) => {
+            element.disabled = true;
+        });
+    }
+
+    /**
+     * Run a batch endpoint again and again until nothing is left (or it fails), showing progress.
+     *
+     * @param {HTMLElement} button a [data-ao-batch] button
+     */
+    async function runBatches(button) {
+        const progress = document.querySelector('[data-ao-progress]');
+        const label = button.dataset.aoBatchText || '';
+        button.disabled = true;
+        for (;;) {
+            const result = await postJson(button.dataset.aoBatch, tokenData());
+            if (!result.ok) {
+                progress.textContent = result.message || 'Stopped.';
+                button.disabled = false;
+                return;
+            }
+            if (button.dataset.aoBatch === 'scandisk') {
+                progress.textContent = result.found + ' files on disk are not in the database (' + result.added + ' new). Filter on "In the database: No" to see them. Reload the page to refresh the list.';
+                button.disabled = false;
+                return;
+            }
+            if (!result.remaining || result.done === 0) {
+                progress.textContent = 'Done. Reload the page to see the new details.';
+                return;
+            }
+            progress.textContent = result.remaining + ' ' + label + '...';
+        }
+    }
+
+    document.addEventListener('click', async (event) => {
+        const target = event.target instanceof Element ? event.target : null;
+        if (!target) {
+            return;
+        }
+
+        const preview = target.closest('[data-ao-preview]');
+        if (preview) {
+            openPreview(preview.dataset.aoPreview, preview.dataset.aoKind, preview.dataset.aoName);
+            return;
+        }
+
+        if (target.closest('[data-ao-close]')) {
+            getDialog().close();
+            return;
+        }
+
+        const dialogButton = target.closest('[data-ao-dialog]');
+        if (dialogButton) {
+            await openDialogFor(dialogButton.dataset.aoDialog, fileId(dialogButton));
+            return;
+        }
+
+        const planButton = target.closest('[data-ao-plan]');
+        if (planButton) {
+            await showMergePlan(planButton.closest('[data-ao-merge]'));
+            return;
+        }
+
+        const copy = target.closest('[data-ao-copy]');
+        if (copy) {
+            const url = new URL(copy.dataset.aoCopy, window.location.origin).href;
+            try {
+                await navigator.clipboard.writeText(url);
+                copy.textContent = 'Copied';
+            } catch (e) {
+                window.prompt('Copy this URL', url);
+            }
+            return;
+        }
+
+        const refresh = target.closest('[data-ao-refresh]');
+        if (refresh) {
+            const cell = refresh.closest('.ao-expanded td');
+            const data = tokenData();
+            data.append('ID', fileId(refresh));
+            refresh.disabled = true;
+            refresh.textContent = 'Refreshing...';
+            const response = await fetch(actionUrl('refresh'), { method: 'POST', body: data, credentials: 'same-origin' });
+            if (response.ok && cell) {
+                cell.innerHTML = await response.text();
+            } else {
+                refresh.textContent = 'Refresh failed';
+            }
+            return;
+        }
+
+        const addToDb = target.closest('[data-ao-addtodb]');
+        if (addToDb) {
+            if (!window.confirm('Add this file to the database and publish it?')) {
+                return;
+            }
+            const data = tokenData();
+            data.append('ID', addToDb.dataset.aoDetailId);
+            const message = addToDb.parentElement.querySelector('[data-ao-message]');
+            addToDb.disabled = true;
+            const result = await postJson('addtodatabase', data);
+            message.textContent = result.message || '';
+            addToDb.disabled = Boolean(result.ok);
+            if (result.ok && result.fileID) {
+                // it is a normal file now: show its full details, and let the row open them the normal way
+                const cell = addToDb.closest('.ao-expanded td');
+                const button = cell ? cell.parentElement.previousElementSibling.querySelector('.ao-expand') : null;
+                if (button) {
+                    button.dataset.aoFile = String(result.fileID);
+                }
+                if (cell) {
+                    try {
+                        cell.innerHTML = await getText(actionUrl('detail', { ID: result.fileID }));
+                    } catch (e) {
+                        message.textContent = 'Added, but the details could not be loaded. Reload the page.';
+                    }
+                }
+            }
+            return;
+        }
+
+        const batch = target.closest('[data-ao-batch]');
+        if (batch) {
+            await runBatches(batch);
+            return;
+        }
+
+        // a click anywhere on a row of the list expands it (but not links, buttons and inputs)
+        const row = target.closest('.ao-grid tr.ss-gridfield-item');
+        if (row && (target.closest('.ao-expand') || !target.closest('a, button, select, input, textarea'))) {
+            await toggleRow(row);
+        }
+    });
+
+    let folderTimer = null;
+    document.addEventListener('input', (event) => {
+        const target = event.target instanceof Element ? event.target : null;
+        if (target && target.matches('[data-ao-folder-search]')) {
+            window.clearTimeout(folderTimer);
+            folderTimer = window.setTimeout(() => searchFolders(target), 250);
+        }
+    });
+
+    /**
+     * The source list in a row of the main list: saves when a source is picked.
+     *
+     * @param {HTMLSelectElement} select
+     */
+    async function saveInlineSource(select) {
+        const message = select.parentElement.querySelector('[data-ao-inline-message]');
+        const data = tokenData();
+        data.append('ID', select.dataset.aoFile);
+        data.append('SourceID', select.value);
+        select.disabled = true;
+        message.textContent = 'Saving...';
+        const result = await postJson('setsource', data);
+        select.disabled = false;
+        message.textContent = result.ok ? 'Saved' : (result.message || 'Not saved');
+        if (!result.ok) {
+            return;
+        }
+        // keep the list in the expanded row (if it is open) in step
+        const row = select.closest('tr');
+        const expanded = row ? expandedRowOf(row) : null;
+        const other = expanded ? expanded.querySelector('select[data-ao-source]') : null;
+        if (other) {
+            other.value = select.value;
+        }
+        window.setTimeout(() => {
+            message.textContent = '';
+        }, 2500);
+    }
+
+    document.addEventListener('change', async (event) => {
+        const target = event.target instanceof Element ? event.target : null;
+        if (target && target.matches('[data-ao-source-inline]')) {
+            await saveInlineSource(target);
+            return;
+        }
+        if (!target || !target.matches('[data-ao-source]')) {
+            return;
+        }
+        const message = target.closest('.ao-actions').querySelector('[data-ao-source-message]');
+        const data = tokenData();
+        data.append('ID', fileId(target));
+        data.append('SourceID', target.value);
+        message.textContent = 'Saving...';
+        const result = await postJson('setsource', data);
+        message.textContent = result.message || '';
+        const current = target.closest('.ao-detail').querySelector('[data-ao-source-current]');
+        if (result.ok && current) {
+            current.textContent = target.options[target.selectedIndex].text;
+        }
+    });
+
+    document.addEventListener('submit', async (event) => {
+        const form = event.target instanceof Element ? event.target.closest('form[data-ao-post]') : null;
+        if (form) {
+            event.preventDefault();
+            await submitForm(form);
+        }
+    });
+})();

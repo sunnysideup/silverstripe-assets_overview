@@ -22,7 +22,10 @@
     "require": {
         "php": "^8.4",
         "silverstripe/cms": "^6.0",
-        "sunnysideup/flush": "dev-main"
+        "sunnysideup/flush": "dev-main",
+        "jenssegers/imagehash": "^0.11",
+        "silverstripe/asset-admin": "^3.0",
+        "sunnysideup/yes-no-any-filter": "dev-main"
     },
     "suggest": {
         "inceddy/image-compare": "compare image similarities",
@@ -32,5 +35,10 @@
         "psr-4": {
             "Sunnysideup\\AssetsOverview\\": "src/"
         }
+    },
+    "extra": {
+        "expose": [
+            "client"
+        ]
     }
 }
