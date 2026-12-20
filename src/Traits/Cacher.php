@@ -53,7 +53,8 @@ trait Cacher
     {
         $cache = self::getCache();
 
-        return unserialize((string) $cache->get($cacheKey));
+        // plain data only: never turn cached text back into objects
+        return unserialize((string) $cache->get($cacheKey), ['allowed_classes' => false]);
     }
 
     protected function hasCacheKey(string $cacheKey): bool

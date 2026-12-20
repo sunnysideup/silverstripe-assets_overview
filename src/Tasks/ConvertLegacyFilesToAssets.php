@@ -82,6 +82,12 @@ class ConvertLegacyFilesToAssets extends BuildTask
         $this->output = $output;
 
         if ($input->getOption('forreal')) {
+            if (! Director::is_cli()) {
+                $output->writeln('This task can only be run for real on the command line.');
+
+                return Command::FAILURE;
+            }
+
             $this->forreal = true;
             $output->writeln('Running in "for real" mode. Changes will be saved to the database.');
         } else {

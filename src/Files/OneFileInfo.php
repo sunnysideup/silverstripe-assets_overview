@@ -233,7 +233,7 @@ class OneFileInfo implements FileInfo
         $folder = [];
         $hasFolder = false;
         if (! empty($dbFileData['ParentID'])) {
-            $sql = 'SELECT ID FROM "File" WHERE "ID" = ' . $dbFileData['ParentID'] . ' LIMIT 1';
+            $sql = 'SELECT ID FROM "File" WHERE "ID" = ' . (int) $dbFileData['ParentID'] . ' LIMIT 1';
             $rows = DB::query($sql);
             foreach ($rows as $folder) {
                 $hasFolder = true;

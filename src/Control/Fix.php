@@ -213,13 +213,13 @@ class Fix extends ContentController
                 '
                 UPDATE "File"' . $stage . '
                 SET "Filename" = "FileFileName"
-                WHERE ID =' . $this->intel['DBID'] . ' AND "Filename" <> "FileFileName" AND "FileFileName" IS NOT NULL AND "FileFileName" <> \'\''
+                WHERE ID =' . (int) $this->intel['DBID'] . ' AND "Filename" <> "FileFileName" AND "FileFileName" IS NOT NULL AND "FileFileName" <> \'\''
             );
             DB::query(
                 '
                 UPDATE "File"' . $stage . '
                 SET "FileFileName" = "Filename"
-                WHERE ID =' . $this->intel['DBID'] . ' AND "Filename" <> "FileFileName" AND "Filename" IS NOT NULL AND "Filename" <> \'\''
+                WHERE ID =' . (int) $this->intel['DBID'] . ' AND "Filename" <> "FileFileName" AND "Filename" IS NOT NULL AND "Filename" <> \'\''
             );
         }
 

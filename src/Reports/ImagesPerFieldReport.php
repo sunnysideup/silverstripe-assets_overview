@@ -98,8 +98,14 @@ class ImagesPerFieldReport extends Report
 
     public function sourceRecords($params = [], $sort = null, $limit = null)
     {
-        $classNameFieldComboString = $params['ClassNameFieldCombo'] ?? ',,';
-        $situation = $params['Situation'] ?? '';
+        $classNameFieldComboString = (string) ($params['ClassNameFieldCombo'] ?? '');
+        $situation = (string) ($params['Situation'] ?? '');
+        // only a choice the dropdown offers (class, relation, type). The relation name is called as a
+        // method below, so anything else from the address must never get that far.
+        if (! array_key_exists($classNameFieldComboString, $this->getClassNameFieldCombos())) {
+            $classNameFieldComboString = ',,';
+        }
+
         [$classNameUsed, $fieldUsed, $typeUsed] = explode(',', $classNameFieldComboString);
 
         if ($classNameUsed && $fieldUsed && class_exists($classNameUsed)) {

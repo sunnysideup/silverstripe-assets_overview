@@ -163,7 +163,7 @@ class View extends ContentController implements Flushable
         $filterArray = array_filter(
             [
                 self::FILTERS[$this->filter]['Title'] ?? '',
-                implode(', ', $this->allowedExtensions),
+                Convert::raw2xml(implode(', ', $this->allowedExtensions)),
             ]
         );
 
@@ -426,18 +426,19 @@ class View extends ContentController implements Flushable
 
     protected function getGetVariables()
     {
+        // everything from the address is checked against what the page offers (it ends up in the page)
         $filter = $this->request->getVar('filter');
-        if ($filter) {
+        if (is_string($filter) && $filter !== '' && isset(self::FILTERS[$filter])) {
             $this->filter = $filter;
         }
 
         $sorter = $this->request->getVar('sorter');
-        if ($sorter) {
+        if (is_string($sorter) && isset(self::SORTERS[$sorter])) {
             $this->sorter = $sorter;
         }
 
         $displayer = $this->request->getVar('displayer');
-        if ($displayer) {
+        if (is_string($displayer) && isset(self::DISPLAYERS[$displayer])) {
             $this->displayer = $displayer;
         }
 
@@ -447,17 +448,19 @@ class View extends ContentController implements Flushable
                 $extensions = [$extensions];
             }
 
-            $this->allowedExtensions = $extensions;
-            //make sure all are valid!
-            $this->allowedExtensions = array_filter($this->allowedExtensions);
+            // file extensions only: letters and numbers
+            $this->allowedExtensions = array_values(array_unique(array_filter(
+                array_map(static fn ($extension): string => is_string($extension) ? strtolower($extension) : '', $extensions),
+                static fn (string $extension): bool => preg_match('/^[a-z0-9]{1,10}$/', $extension) === 1
+            )));
         }
 
-        $limit = $this->request->getVar('limit');
-        if ($limit) {
-            $this->limit = $limit;
+        $limit = (int) $this->request->getVar('limit');
+        if ($limit > 0) {
+            $this->limit = min($limit, 100000);
         }
 
-        $this->pageNumber = ($this->request->getVar('page') ?: 1);
+        $this->pageNumber = max(1, (int) $this->request->getVar('page'));
         $this->startLimit = $this->limit * ($this->pageNumber - 1);
         $this->endLimit = $this->limit * ($this->pageNumber);
         $this->getAllFilesInfoProvider();
