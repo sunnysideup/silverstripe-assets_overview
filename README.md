@@ -93,6 +93,8 @@ Rough numbers (one local test): hashing a 4000 x 3000 JPEG took about 0.1 second
 
 See `_config/config.yml` (`FileIndexer`) for the size and dimension warnings, the look-alike distance, and the classes excluded from the usage check.
 
+If `sunnysideup/site-wide-search` is installed, the index records (`FileDetail`, `FileSource`) are added to its `default_exclude_classes`. Without this, a search across everything lists them as dead "File" results next to the real files.
+
 ### Tests
 
 `tests/` holds PHPUnit tests for the parts that need no database (HTML link matching, hash distance, colour sorting).

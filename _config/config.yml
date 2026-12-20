@@ -15,6 +15,20 @@ SilverStripe\Assets\File:
   extensions:
     - Sunnysideup\AssetsOverview\Extensions\FileExtension
 
+---
+name: AssetsOverviewSiteWideSearch
+Only:
+  moduleexists: 'sunnysideup/site-wide-search'
+After:
+  - '#site-wide-search'
+---
+# The index records are labelled "File" but have no page of their own, so in a
+# site-wide search they show up as dead results next to the real files.
+Sunnysideup\SiteWideSearch\Api\SearchApi:
+  default_exclude_classes:
+    - Sunnysideup\AssetsOverview\Model\FileDetail
+    - Sunnysideup\AssetsOverview\Model\FileSource
+
 # File browser (admin/assets-browser). Everything here can be overridden in the project.
 Sunnysideup\AssetsOverview\Api\FileIndexer:
   # a file at or over this size gets a warning / a strong warning (bytes)
