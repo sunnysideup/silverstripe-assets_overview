@@ -87,7 +87,9 @@ Rough numbers (one local test): hashing a 4000 x 3000 JPEG took about 0.1 second
 
 ### Permissions
 
-**Administrators only.** The browser (`/admin/assets-browser/`), every action in it (detail, download, delete, merge, source, refresh, scan) and the **File sources** admin all require the `ADMIN` permission. This is stricter than the core default, which also lets in anyone with "Access to all CMS sections", so `canView` is overridden on both admins. The menu items are hidden from everyone else. Delete and merge also still check `canDelete` / `canEdit` of the files and of the records that use them, and every POST needs the CMS security token.
+**Administrators only.** The browser (`/admin/assets-browser/`), every action in it and the **File sources** admin require the `ADMIN` permission, checked three times: `canView` of the admin (the core default also lets in anyone with "Access to all CMS sections", so it is overridden on both admins), the `ADMIN` code on every action in `$allowed_actions`, and `canView` again inside each action. The `FileDetail` cache rows themselves can not be created, edited or deleted by anyone (`canEdit` / `canCreate` / `canDelete` are false). The scan task can be run from a browser (dev/tasks) by administrators only (`ALL_DEV_ADMIN` and `BUILDTASK_CAN_RUN` are switched off); the command line is not affected.
+
+Every action that changes something is a POST that needs the CMS security token, and also checks the permissions on the records it changes: delete needs `canDelete` of the file, move needs `canEdit` of the file and of the folder, merge needs `canDelete` of the file to remove, `canEdit` of the file to keep and `canEdit` of every record that uses the file, source needs `canEdit` of the file, "add to the database" needs `canCreate` of files. Actions that only fill the cache table (refresh, read files, look for files on disk) need the token and ADMIN, nothing more.
 
 ### Configuration
 

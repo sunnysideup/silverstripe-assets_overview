@@ -287,6 +287,10 @@ class AssetsOverviewAdmin extends ModelAdmin
             return $this->json(['ok' => false, 'message' => 'Please reload the page and try again (security token).'], 400);
         }
 
+        if (! File::singleton()->canCreate()) {
+            return $this->json(['ok' => false, 'message' => 'You are not allowed to add files.'], 403);
+        }
+
         $row = $this->diskRowFromRequest($request, true);
         $absolute = $row instanceof FileDetail ? $this->safeDiskPath((string) $row->DiskPath) : null;
         if ($absolute === null) {
@@ -410,6 +414,10 @@ class AssetsOverviewAdmin extends ModelAdmin
      */
     public function refresh(HTTPRequest $request): HTTPResponse
     {
+        if (! $this->postIsAllowed($request)) {
+            return HTTPResponse::create('Please reload the page and try again (security token).', 400);
+        }
+
         $file = $this->fileFromRequest($request, true);
         if (! $file instanceof File) {
             return $this->notFound();

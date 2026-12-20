@@ -112,6 +112,11 @@ class FileMerger
             $plan['problems'][] = 'You are not allowed to delete ' . $remove->Name . '.';
         }
 
+        // the file to keep can get the source of the deleted one
+        if (! $keep->canEdit()) {
+            $plan['problems'][] = 'You are not allowed to edit ' . $keep->Name . '.';
+        }
+
         if (! $keep->canView() || ! $keep->exists()) {
             $plan['problems'][] = 'The file to keep is missing from disk, or you may not view it.';
         }
