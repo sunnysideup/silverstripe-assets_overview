@@ -29,7 +29,10 @@ use SilverStripe\Forms\GridField\GridFieldSortableHeader;
 use SilverStripe\Forms\GridField\GridFieldToolbarHeader;
 use SilverStripe\Model\ArrayData;
 use SilverStripe\Model\List\ArrayList;
+use SilverStripe\Security\DefaultAdminService;
+use SilverStripe\Security\Member;
 use SilverStripe\Security\Permission;
+use SilverStripe\Security\Security;
 use SilverStripe\ORM\FieldType\DBDatetime;
 use SilverStripe\ORM\FieldType\DBField;
 use SilverStripe\Security\SecurityToken;
@@ -139,12 +142,32 @@ class AssetsOverviewAdmin extends ModelAdmin
         'scanbatch' => 'scanbatch',
     ];
 
+    /**
+     * Only let the default admin (the one from SS_DEFAULT_ADMIN_USERNAME in .env) in,
+     * not every member with the ADMIN permission.
+     */
+    private static bool $default_admin_only = false;
+
     public $showImportForm = false;
+
+    /**
+     * Shared by the browser, the file sources admin and the file source records.
+     */
+    public static function isAllowed($member = null): bool
+    {
+        if (! static::config()->get('default_admin_only')) {
+            return (bool) Permission::check('ADMIN', 'any', $member);
+        }
+
+        $member ??= Security::getCurrentUser();
+
+        return $member instanceof Member && DefaultAdminService::isDefaultAdmin($member->Email);
+    }
 
     #[Override]
     public function canView($member = null)
     {
-        return (bool) Permission::check('ADMIN', 'any', $member);
+        return static::isAllowed($member);
     }
 
     #[Override]

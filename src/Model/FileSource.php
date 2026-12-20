@@ -18,7 +18,7 @@ use SilverStripe\Forms\GridField\GridFieldPaginator;
 use SilverStripe\Forms\GridField\GridFieldSortableHeader;
 use SilverStripe\Forms\GridField\GridFieldToolbarHeader;
 use SilverStripe\ORM\DataObject;
-use SilverStripe\Security\Permission;
+use Sunnysideup\AssetsOverview\Admin\AssetsOverviewAdmin;
 
 /**
  * Where a file came from (e.g. a stock photo site). Linked from File.SourceID.
@@ -125,7 +125,7 @@ class FileSource extends DataObject
     #[Override]
     public function canView($member = null)
     {
-        return (bool) Permission::check('ADMIN', 'any', $member);
+        return AssetsOverviewAdmin::isAllowed($member);
     }
 
     #[Override]

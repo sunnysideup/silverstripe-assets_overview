@@ -6,7 +6,6 @@ namespace Sunnysideup\AssetsOverview\Admin;
 
 use Override;
 use SilverStripe\Admin\ModelAdmin;
-use SilverStripe\Security\Permission;
 use Sunnysideup\AssetsOverview\Model\FileSource;
 
 /**
@@ -37,11 +36,11 @@ class FileSourceAdmin extends ModelAdmin
     private static bool $skip_permission_generation = true;
 
     /**
-     * Core also lets in everyone with "Access to all CMS sections". Sources are for administrators only.
+     * Core also lets in everyone with "Access to all CMS sections". Sources are for administrators only (default admin only if AssetsOverviewAdmin.default_admin_only is on).
      */
     #[Override]
     public function canView($member = null)
     {
-        return (bool) Permission::check('ADMIN', 'any', $member);
+        return AssetsOverviewAdmin::isAllowed($member);
     }
 }
