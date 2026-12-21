@@ -11,6 +11,10 @@ SilverStripe\Core\Injector\Injector:
     constructor:
       namespace: 'assetsoverviewCache'
 
+SilverStripe\Forms\GridField\GridFieldDetailForm_ItemRequest:
+  extensions:
+    - Sunnysideup\AssetsOverview\Extensions\FileSourceItemRequestExtension
+
 SilverStripe\Assets\File:
   extensions:
     - Sunnysideup\AssetsOverview\Extensions\FileExtension
