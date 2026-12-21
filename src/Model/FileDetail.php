@@ -15,6 +15,7 @@ use SilverStripe\ORM\DataObject;
 use SilverStripe\ORM\DB;
 use SilverStripe\ORM\FieldType\DBField;
 use SilverStripe\Security\Permission;
+use SilverStripe\Versioned\Versioned;
 use Sunnysideup\AssetsOverview\Api\FileIndexer;
 use Sunnysideup\YesNoAnyFilter\FixBooleanSearchAsExtension;
 use Throwable;
@@ -136,29 +137,32 @@ class FileDetail extends DataObject implements Flushable
         'ColourCell' => 'HTMLFragment',
         'UsedCell' => 'HTMLFragment',
         'SourceCell' => 'HTMLFragment',
+        'StatusCell' => 'HTMLFragment',
     ];
 
     /**
-     * The filters in the GridField header. Any of these can be combined.
-     * "Keyword" looks in the file name and the title.
+     * The filters in the GridField header, in the order they are shown (the order is set here, see
+     * scaffoldSearchFields). Any of these can be combined. "Keyword" looks in the file name and the title.
+     * Groups: what it is, where it is and its state, source, usage, duplicates, size and scan state; the file ID last.
      */
     private static array $searchable_fields = [
-        'Keyword' => ['title' => 'Keyword (name or title)', 'filter' => 'PartialMatchFilter', 'field' => TextField::class, 'match_any' => ['Name', 'Title']],
-        'Extension' => ['filter' => 'ExactMatchFilter', 'title' => 'File type (extension)'],
-        'Category' => ['filter' => 'ExactMatchFilter', 'title' => 'Kind of file'],
-        'Folder' => ['filter' => 'ExactMatchFilter', 'title' => 'Folder (number of files in it)'],
-        'InDatabase' => ['filter' => 'ExactMatchFilter', 'title' => 'In the database'],
-        'OnDisk' => ['filter' => 'ExactMatchFilter', 'title' => 'On disk'],
-        'Status' => ['filter' => 'ExactMatchFilter', 'title' => 'Publish status'],
-        'HasSource' => ['filter' => 'ExactMatchFilter', 'title' => 'Has a source'],
-        'SourceID' => ['filter' => 'ExactMatchFilter', 'title' => 'Source', 'field' => DropdownField::class],
-        'UsageState' => ['filter' => 'ExactMatchFilter', 'title' => 'Used anywhere (files already checked)'],
-        'HasSameName' => ['filter' => 'ExactMatchFilter', 'title' => 'Another file has the same name'],
-        'HasDuplicate' => ['filter' => 'ExactMatchFilter', 'title' => 'Identical file exists'],
-        'HasLookalike' => ['filter' => 'ExactMatchFilter', 'title' => 'Look-alike image exists'],
-        'OnlyInOrphans' => ['filter' => 'ExactMatchFilter', 'title' => 'Only used in blocks that are on no page'],
+        'Keyword' => ['title' => 'Keyword (in the file name or title)', 'filter' => 'PartialMatchFilter', 'field' => TextField::class, 'match_any' => ['Name', 'Title']],
+        'Category' => ['filter' => 'ExactMatchFilter', 'title' => 'Kind of file (image, document, etc.)'],
+        'Extension' => ['filter' => 'ExactMatchFilter', 'title' => 'File type (extension, e.g. jpg or pdf)'],
+        'Folder' => ['filter' => 'ExactMatchFilter', 'title' => 'Folder (number of files directly in it)'],
+        'InDatabase' => ['filter' => 'ExactMatchFilter', 'title' => 'In the database (a file record exists)'],
+        'OnDisk' => ['filter' => 'ExactMatchFilter', 'title' => 'On disk (the file itself exists)'],
+        'Status' => ['filter' => 'ExactMatchFilter', 'title' => 'Publish status (published, modified or draft)'],
+        'HasSource' => ['filter' => 'ExactMatchFilter', 'title' => 'Has a source (where it came from)'],
+        'SourceID' => ['filter' => 'ExactMatchFilter', 'title' => 'Which source', 'field' => DropdownField::class],
+        'UsageState' => ['filter' => 'ExactMatchFilter', 'title' => 'Used on the website (only files whose usage has been checked)'],
+        'OnlyInOrphans' => ['filter' => 'ExactMatchFilter', 'title' => 'Only used in blocks not on any page (so not really in use)'],
+        'HasSameName' => ['filter' => 'ExactMatchFilter', 'title' => 'Same file name as another file'],
+        'HasDuplicate' => ['filter' => 'ExactMatchFilter', 'title' => 'Has an identical copy (same content)'],
+        'HasLookalike' => ['filter' => 'ExactMatchFilter', 'title' => 'Has a look-alike image (looks the same, not identical)'],
         'IsLarge' => ['filter' => 'ExactMatchFilter', 'title' => 'Large file'],
-        'IsScanned' => ['filter' => 'ExactMatchFilter', 'title' => 'Scanned (size, colour, look-alikes)'],
+        'IsScanned' => ['filter' => 'ExactMatchFilter', 'title' => 'Scanned (size, colour and look-alikes worked out)'],
+        'FileID' => ['title' => 'File ID (the number shown in the details)', 'filter' => 'ExactMatchFilter', 'field' => TextField::class],
     ];
 
     /**
@@ -298,7 +302,7 @@ class FileDetail extends DataObject implements Flushable
         }
 
         if ($this->OnlyInOrphans) {
-            $add('font-icon-attention', 'ao-icon--bad', 'Only used in blocks that are on no page, so not really in use');
+            $add('font-icon-attention', 'ao-icon--bad', 'Only used in blocks that are not on any page, so not really in use');
         }
 
         if ($this->SameNameCount > 0) {
@@ -357,6 +361,59 @@ class FileDetail extends DataObject implements Flushable
                 ? '<span class="ao-swatch" style="background:' . Convert::raw2att($this->AvgColor) . '" title="Average colour ' . Convert::raw2att($this->AvgColor) . '"></span>'
                 : ''
         );
+    }
+
+    /**
+     * The status flags the CMS shows for versioned records ("Draft", "Modified"): same keys (which are the
+     * CSS classes, e.g. status-modified), texts and titles as the versioned module. The CMS has no flag
+     * for a published record, so "Published" (status-published, styled in this module's CSS the same way
+     * as the others, in green) and the grey "Not in the database" (status-archived, the CMS grey) are added.
+     *
+     * @return array<string, array{text: string, title: string}>
+     */
+    #[Override]
+    public function getStatusFlags(bool $cached = true): array
+    {
+        if (! $this->InDatabase) {
+            return ['archived' => [
+                'text' => 'Not in the database',
+                'title' => 'On disk, but there is no file record in the database',
+            ]];
+        }
+
+        return match ((string) $this->Status) {
+            'draft' => ['addedtodraft' => [
+                'text' => _t(Versioned::class . '.FLAG_ADDEDTODRAFT_SHORT', 'Draft'),
+                'title' => _t(Versioned::class . '.FLAG_ADDEDTODRAFT_HELP', 'Item has not been published yet'),
+            ]],
+            'modified' => ['modified' => [
+                'text' => _t(Versioned::class . '.FLAG_MODIFIEDONDRAFT_SHORT', 'Modified'),
+                'title' => _t(Versioned::class . '.FLAG_MODIFIEDONDRAFT_HELP', 'Item has unpublished changes'),
+            ]],
+            'published' => ['published' => [
+                'text' => 'Published',
+                'title' => 'Item is published and has no unpublished changes',
+            ]],
+            default => [],
+        };
+    }
+
+    /**
+     * The status of a file in the database as the CMS shows it: the badge markup core uses in a GridField
+     * (styled by the CMS's own stylesheet), so "Draft" and "Modified" look exactly as they do in the Files
+     * section.
+     *
+     * @param string $status published | modified | draft
+     * @param string $extraClass e.g. "ss-gridfield-badge" (adds the margin that the GridField gives it)
+     */
+    public static function status_badge(string $status, string $extraClass = ''): string
+    {
+        return static::create(['Status' => $status, 'InDatabase' => 1])->getStatusFlagMarkup($extraClass);
+    }
+
+    public function getStatusCell(): DBField
+    {
+        return $this->html($this->getStatusFlagMarkup('ss-gridfield-badge'));
     }
 
     public function getStatusLabel(): string
@@ -427,11 +484,17 @@ class FileDetail extends DataObject implements Flushable
         $replace('Extension', $this->distinctValues('Extension'));
         $replace('Category', $this->distinctValues('Category'));
         $replace('Folder', $this->foldersWithCounts());
-        $replace('Status', ['published' => 'Published', 'modified' => 'Published, unpublished changes', 'draft' => 'Draft only']);
+        $replace('Status', ['published' => 'Published', 'modified' => 'Modified (published, with unpublished changes)', 'draft' => 'Draft (not published yet)']);
         $replace('SourceID', FileSource::get()->map('ID', 'Title')->toArray());
         $replace('UsageState', ['used' => 'Used', 'unused' => 'Not used']);
         foreach (['InDatabase', 'OnDisk', 'HasSource', 'HasSameName', 'HasDuplicate', 'HasLookalike', 'OnlyInOrphans', 'IsLarge', 'IsScanned'] as $name) {
             $replace($name, array_diff_key($yesNo, ['' => true]));
+        }
+
+        // the limit is config, so the label says what it really is
+        $large = $fields->dataFieldByName('IsLarge');
+        if ($large) {
+            $large->setTitle('Large file (' . File::format_size((int) FileIndexer::singleton()->config()->get('warn_size_bytes')) . ' or more)');
         }
 
         return $fields;

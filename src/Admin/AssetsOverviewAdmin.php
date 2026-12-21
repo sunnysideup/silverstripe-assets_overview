@@ -181,7 +181,17 @@ class AssetsOverviewAdmin extends ModelAdmin
     #[Override]
     protected function getGridField(): GridField
     {
-        return parent::getGridField()->addExtraClass('ao-grid');
+        $gridField = parent::getGridField()->addExtraClass('ao-grid');
+
+        // "admin/assets-browser/?FileID=123" opens the browser showing just that file (the links in the
+        // same-name and look-alike lists use this). Only when it is in the address: the grid's own
+        // requests (sorting, paging, filtering) carry their own filter state.
+        $fileID = (int) $this->getRequest()->getVar('FileID');
+        if ($fileID > 0) {
+            $gridField->State->GridFieldFilterHeader->Columns->FileID = (string) $fileID;
+        }
+
+        return $gridField;
     }
 
     /**
@@ -199,7 +209,7 @@ class AssetsOverviewAdmin extends ModelAdmin
             'SizeCell' => 'Size',
             'ColourCell' => 'Colour',
             'UsedCell' => 'Used in',
-            'StatusLabel' => 'Status',
+            'StatusCell' => 'Status',
             'SourceCell' => 'Source',
         ];
         $export = GridFieldExportButton::create('buttons-before-left')->setExportColumns([
@@ -229,7 +239,7 @@ class AssetsOverviewAdmin extends ModelAdmin
                 'SizeCell' => 'SizeBytes',
                 'ColourCell' => 'ColorSortKey',
                 'UsedCell' => 'UsageCount',
-                'StatusLabel' => 'Status',
+                'StatusCell' => 'Status',
                 'SourceCell' => 'Source.Title',
             ]))
             ->addComponent(GridFieldFilterHeader::create())
@@ -557,16 +567,16 @@ class AssetsOverviewAdmin extends ModelAdmin
         }
 
         FileScanner::singleton()->ensure($file);
+        $looksSameMatches = SimilarFinder::singleton()->looksSame($file);
         $candidates = ArrayList::create();
         foreach (SimilarFinder::singleton()->sameName($file) as $other) {
-            $candidates->push($this->miniFile($other, 'Same name'));
+            $match = $looksSameMatches[(int) $other->ID] ?? null;
+            unset($looksSameMatches[(int) $other->ID]);
+            $candidates->push($this->miniFile($other, $match ? 'Same name, and ' . lcfirst($this->lookReason($match)) : 'Same name', $file));
         }
 
-        $seen = $candidates->column('ID');
-        foreach (SimilarFinder::singleton()->looksSame($file) as $match) {
-            if (! in_array((int) $match['file']->ID, array_map('intval', $seen), true)) {
-                $candidates->push($this->miniFile($match['file'], $match['identical'] ? 'Identical file' : 'Looks the same'));
-            }
+        foreach ($looksSameMatches as $match) {
+            $candidates->push($this->miniFile($match['file'], $this->lookReason($match), $file));
         }
 
         return $this->html('Merge', [
@@ -792,19 +802,19 @@ class AssetsOverviewAdmin extends ModelAdmin
         $detail = FileScanner::singleton()->ensure($file);
         $usage = UsageFinder::singleton()->forFiles([$file])[(int) $file->ID];
 
+        // a file with the same name that also looks the same (or is identical) is listed once, under the
+        // same name, with that said in its note, so it is clear at a glance that it is the same file
+        $looksSameMatches = SimilarFinder::singleton()->looksSame($file);
         $sameName = ArrayList::create();
         foreach (SimilarFinder::singleton()->sameName($file) as $other) {
-            $sameName->push($this->miniFile($other, ''));
+            $match = $looksSameMatches[(int) $other->ID] ?? null;
+            unset($looksSameMatches[(int) $other->ID]);
+            $sameName->push($this->miniFile($other, $match ? 'Same name, and ' . lcfirst($this->lookReason($match)) : '', $file));
         }
 
         $looksSame = ArrayList::create();
-        foreach (SimilarFinder::singleton()->looksSame($file) as $match) {
-            $looksSame->push($this->miniFile($match['file'], $match['identical'] ? 'Identical file' : 'Looks the same (difference ' . $match['distance'] . ' of 64)'));
-        }
-
-        $sources = ArrayList::create();
-        foreach (FileSource::get() as $source) {
-            $sources->push(ArrayData::create(['ID' => $source->ID, 'Title' => $source->Title, 'Selected' => (int) $file->SourceID === (int) $source->ID]));
+        foreach ($looksSameMatches as $match) {
+            $looksSame->push($this->miniFile($match['file'], $this->lookReason($match), $file));
         }
 
         $isImage = $file->appCategory() === 'image';
@@ -816,18 +826,15 @@ class AssetsOverviewAdmin extends ModelAdmin
             'UsageCount' => $usage['count'],
             'UsageChecked' => $usage['checked'],
             'OnlyInOrphans' => $detail instanceof FileDetail && $detail->OnlyInOrphans,
-            'ScannedInfo' => $detail instanceof FileDetail && $detail->Scanned ? 'Scanned ' . $this->withAgo((string) $detail->Scanned) : 'Not scanned yet',
             'DraftChanges' => $this->draftChanges($file),
             'SameName' => $sameName,
             'LooksSame' => $looksSame,
             'HasImageHash' => $detail instanceof FileDetail && $detail->ImageHash,
-            'Sources' => $sources,
             'CanEdit' => $file->canEdit(),
             'CanDelete' => $file->canDelete(),
             'EditLink' => AssetAdmin::singleton()->getFileEditLink($file),
             'DownloadLink' => $this->actionLink('download', (int) $file->ID),
             'PreviewURL' => $file->exists() ? $file->getURL() : '',
-            'PreviewImage' => $this->largerThumbnail($file),
             'PreviewKind' => $isImage ? 'image' : ($isPdf ? 'pdf' : 'other'),
             'SecurityID' => SecurityToken::inst()->getValue(),
         ];
@@ -838,7 +845,7 @@ class AssetsOverviewAdmin extends ModelAdmin
      */
     protected function infoList(File $file, ?FileDetail $detail): ArrayList
     {
-        // read only here: it is changed with the "Change source" button
+        // the source is not shown here: it is set in the main list
         $info = [
             'File ID' => '#' . (int) $file->ID,
             'Title' => (string) $file->Title,
@@ -846,9 +853,9 @@ class AssetsOverviewAdmin extends ModelAdmin
             'Type' => strtoupper((string) $file->getExtension()) . ' (' . $file->appCategory() . ')',
             'Size' => $file->exists() ? File::format_size((int) $file->getAbsoluteSize()) : 'missing from disk',
             'Width x height' => $detail instanceof FileDetail && $detail->Width ? $detail->Width . ' x ' . $detail->Height . ' pixels' : '',
-            'Status' => $this->statusLabel($file),
+            'Status' => $this->statusBadge($file),
             'Last changed' => $this->withAgo((string) $file->LastEdited),
-            'Source' => DBField::create_field('HTMLFragment', '<span data-ao-source-current>' . Convert::raw2xml($this->sourceName($file)) . '</span>'),
+            'Scanned' => $detail instanceof FileDetail && $detail->Scanned ? $this->withAgo((string) $detail->Scanned) : 'Not scanned yet',
         ];
         $list = ArrayList::create();
         foreach ($info as $label => $value) {
@@ -888,24 +895,106 @@ class AssetsOverviewAdmin extends ModelAdmin
 
     /**
      * A file, in short, for the lists of same-name and similar files.
+     *
+     * @param File|null $compareTo the file this one is compared with: the folder and file name are then
+     *                             shown with the parts that differ from that file marked
      */
-    protected function miniFile(File $file, string $reason): ArrayData
+    protected function miniFile(File $file, string $reason, ?File $compareTo = null): ArrayData
     {
         $detail = FileDetail::get_for_file((int) $file->ID);
         $folder = dirname((string) $file->getFilename());
+        [$folderPart, $namePart] = $this->folderAndName($file);
+        $folderHtml = Convert::raw2xml($folderPart);
+        $nameHtml = Convert::raw2xml($namePart);
+        $differs = '';
+        if ($compareTo instanceof File) {
+            [$otherFolder, $otherName] = $this->folderAndName($compareTo);
+            $folderHtml = $this->markedDifference($otherFolder, $folderPart, '(top level, no folder)');
+            $nameHtml = $this->markedDifference($otherName, $namePart);
+            $differs = match (true) {
+                $otherFolder !== $folderPart && $otherName !== $namePart => 'Different folder and different file name',
+                $otherFolder !== $folderPart => 'Different folder, same file name',
+                $otherName !== $namePart => 'Same folder, different file name',
+                default => 'Same folder and file name',
+            };
+        }
 
         return ArrayData::create([
             'File' => $file,
             'ID' => $file->ID,
             'Name' => $file->Name,
+            'FolderHTML' => DBField::create_field('HTMLFragment', $folderHtml),
+            'NameHTML' => DBField::create_field('HTMLFragment', $nameHtml),
+            'DiffText' => $differs,
             'FolderPath' => $folder === '.' ? '(top level)' : $folder,
             'SizeHuman' => $file->exists() ? File::format_size((int) $file->getAbsoluteSize()) : 'missing',
             'Dimensions' => $detail instanceof FileDetail && $detail->Width ? $detail->Width . ' x ' . $detail->Height : '',
             'UsageText' => $detail instanceof FileDetail && $detail->UsageChecked ? 'used ' . $detail->UsageCount . 'x' : 'usage not checked',
             'Reason' => $reason,
-            'Status' => $this->statusLabel($file),
+            'Status' => $this->statusBadge($file),
             'PreviewURL' => $file->exists() ? $file->getURL() : '',
+            'BrowserLink' => Controller::join_links($this->Link(), '?FileID=' . (int) $file->ID),
         ]);
+    }
+
+    /**
+     * @param array{file: File, distance: int, identical: bool} $match from SimilarFinder::looksSame()
+     */
+    protected function lookReason(array $match): string
+    {
+        return $match['identical'] ? 'Identical file' : 'Looks the same (difference ' . $match['distance'] . ' of 64)';
+    }
+
+    /**
+     * @return array{0: string, 1: string} the folder ("Brochures/Old/", empty at the top level) and the file name
+     */
+    protected function folderAndName(File $file): array
+    {
+        $path = trim((string) $file->getFilename(), '/');
+
+        return [dirname($path) === '.' ? '' : dirname($path) . '/', basename($path)];
+    }
+
+    /**
+     * $theirs as safe HTML, with the part that differs from $mine marked. Only the middle is marked: what
+     * the two have in common at the start and at the end is left alone, so "Star-reviews/a.jpg" next to
+     * "Star-ratings/a.jpg" marks "ratings" and nothing else. When text is missing compared with $mine, a
+     * narrow marker shows where.
+     *
+     * @param string $ifEmpty what to show when $theirs is empty (e.g. no folder)
+     */
+    protected function markedDifference(string $mine, string $theirs, string $ifEmpty = ''): string
+    {
+        if ($theirs === '') {
+            $label = '<em>' . Convert::raw2xml($ifEmpty) . '</em>';
+
+            return $mine === '' ? $label : '<mark class="ao-diff">' . $label . '</mark>';
+        }
+
+        if ($mine === $theirs) {
+            return Convert::raw2xml($theirs);
+        }
+
+        $a = mb_str_split($mine);
+        $b = mb_str_split($theirs);
+        $max = min(count($a), count($b));
+        $start = 0;
+        while ($start < $max && $a[$start] === $b[$start]) {
+            ++$start;
+        }
+
+        $end = 0;
+        while ($end < $max - $start && $a[count($a) - 1 - $end] === $b[count($b) - 1 - $end]) {
+            ++$end;
+        }
+
+        $middle = implode('', array_slice($b, $start, count($b) - $start - $end));
+
+        return Convert::raw2xml(implode('', array_slice($b, 0, $start)))
+            . ($middle === ''
+                ? '<mark class="ao-diff ao-diff--gap" title="Text that this file has is missing here"></mark>'
+                : '<mark class="ao-diff">' . Convert::raw2xml($middle) . '</mark>')
+            . Convert::raw2xml(implode('', array_slice($b, count($b) - $end)));
     }
 
     /**
@@ -1009,18 +1098,6 @@ class AssetsOverviewAdmin extends ModelAdmin
     }
 
     /**
-     * The picture itself (not a thumbnail) for the expanded row. The page scales it down to fit.
-     */
-    protected function largerThumbnail(File $file): DBField
-    {
-        if ($file->exists() && $file->appCategory() === 'image' && ! in_array(strtolower((string) $file->getExtension()), ['tiff', 'tif', 'psd', 'bmp'], true)) {
-            return DBField::create_field('HTMLFragment', '<img class="ao-fullimg" src="' . Convert::raw2att($file->getURL()) . '" alt="' . Convert::raw2att((string) $file->Title) . '" loading="lazy">');
-        }
-
-        return DBField::create_field('HTMLFragment', (string) $file->CMSThumbnail()->forTemplate());
-    }
-
-    /**
      * The folder as plain text and the file name in bold: "Folder/Sub/<strong>name.jpg</strong>".
      */
     protected function pathWithBoldName(File $file): DBField
@@ -1029,11 +1106,6 @@ class AssetsOverviewAdmin extends ModelAdmin
         $folder = dirname($path) === '.' ? '' : dirname($path) . '/';
 
         return DBField::create_field('HTMLFragment', Convert::raw2xml($folder) . '<strong>' . Convert::raw2xml(basename($path)) . '</strong>');
-    }
-
-    protected function sourceName(File $file): string
-    {
-        return (int) $file->SourceID > 0 && $file->Source()->exists() ? (string) $file->Source()->Title : '(not set)';
     }
 
     /**
@@ -1118,12 +1190,11 @@ class AssetsOverviewAdmin extends ModelAdmin
         return $folder === '.' ? 'top level' : $folder;
     }
 
-    protected function statusLabel(File $file): string
+    /**
+     * The publish status as the CMS pill ("Draft", "Modified", "Published").
+     */
+    protected function statusBadge(File $file): DBField
     {
-        if (! $file->isPublished()) {
-            return 'Draft only';
-        }
-
-        return $file->isModifiedOnDraft() ? 'Published, unpublished changes' : 'Published';
+        return DBField::create_field('HTMLFragment', FileDetail::status_badge(FileIndexer::singleton()->statusOf($file)));
     }
 }

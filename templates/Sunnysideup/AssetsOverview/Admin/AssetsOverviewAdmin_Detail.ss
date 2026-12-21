@@ -10,17 +10,21 @@
         <% if $CanEdit %><button type="button" class="btn btn-outline-secondary btn-sm" data-ao-dialog="moveform">Move to another folder</button><% end_if %>
         <% if $CanEdit %><button type="button" class="btn btn-outline-primary btn-sm" data-ao-dialog="mergeform">Merge with another file</button><% end_if %>
         <% if $CanDelete %><button type="button" class="btn btn-outline-danger btn-sm" data-ao-dialog="confirmdelete">Delete</button><% end_if %>
-        <% if $CanEdit %>
-            <label class="ao-sourcepicker"><span>Source:</span>
-                <select data-ao-source aria-label="Source of this file">
-                    <option value="0">(not set)</option>
-                    <% loop $Sources %><option value="$ID"<% if $Selected %> selected<% end_if %>>$Title</option><% end_loop %>
-                </select>
-            </label>
-            <span class="ao-saved" data-ao-source-message aria-live="polite"></span>
-        <% end_if %>
     </div>
-    <small class="ao-corner">$ScannedInfo</small>
+
+    <div class="ao-detail__main">
+        <div class="ao-detail__info">
+            <dl class="ao-info">
+                <% loop $Info %><dt>$Label</dt><dd>$Value</dd><% end_loop %>
+            </dl>
+            <% if $DraftChanges %>
+                <div class="ao-warn">
+                    <strong>Unpublished changes.</strong> The published (live) version is not the same as the draft:
+                    <ul><% loop $DraftChanges %><li>$Text</li><% end_loop %></ul>
+                </div>
+            <% end_if %>
+        </div>
+    </div>
 
     <div class="ao-detail__lists">
         <section class="ao-section">
@@ -53,6 +57,7 @@
         <section class="ao-section">
             <h3 class="ao-section__title">Files with the same name</h3>
             <div class="ao-section__body">
+                <p class="ao-muted"><small>The <mark class="ao-diff">marked</mark> parts of the folder and file name are what differs from this file.</small></p>
                 <ul class="ao-others"><% loop $SameName %><% include Sunnysideup\AssetsOverview\Admin\AssetsOverviewAdmin_Mini %><% end_loop %></ul>
             </div>
         </section>
@@ -62,34 +67,10 @@
         <section class="ao-section">
             <h3 class="ao-section__title">Identical or look-alike images</h3>
             <div class="ao-section__body">
+                <p class="ao-muted"><small>The <mark class="ao-diff">marked</mark> parts of the folder and file name are what differs from this file.</small></p>
                 <ul class="ao-others"><% loop $LooksSame %><% include Sunnysideup\AssetsOverview\Admin\AssetsOverviewAdmin_Mini %><% end_loop %></ul>
             </div>
         </section>
         <% end_if %>
-    </div>
-
-    <div class="ao-detail__main">
-    <div class="ao-detail__preview">
-        <% if $PreviewURL %>
-            <button type="button" class="ao-previewbtn" data-ao-preview="$PreviewURL" data-ao-kind="$PreviewKind" data-ao-name="$Name" title="Show large preview">
-                $PreviewImage
-                <span>Large preview</span>
-            </button>
-        <% else %>
-            $PreviewImage
-        <% end_if %>
-    </div>
-
-    <div class="ao-detail__info">
-        <dl class="ao-info">
-            <% loop $Info %><dt>$Label</dt><dd>$Value</dd><% end_loop %>
-        </dl>
-        <% if $DraftChanges %>
-            <div class="ao-warn">
-                <strong>Unpublished changes.</strong> The published (live) version is not the same as the draft:
-                <ul><% loop $DraftChanges %><li>$Text</li><% end_loop %></ul>
-            </div>
-        <% end_if %>
-    </div>
     </div>
 </div>

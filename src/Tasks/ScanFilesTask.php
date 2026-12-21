@@ -8,6 +8,7 @@ use Override;
 use SilverStripe\Assets\File;
 use SilverStripe\Core\Environment;
 use SilverStripe\Dev\BuildTask;
+use SilverStripe\ORM\DataObject;
 use SilverStripe\PolyExecution\PolyOutput;
 use Sunnysideup\AssetsOverview\Api\FileIndexer;
 use Sunnysideup\AssetsOverview\Api\FileScanner;
@@ -124,7 +125,13 @@ class ScanFilesTask extends BuildTask
                 $usageDone += count($needUsage);
             }
 
-            $output->writeln(sprintf('   %d files read, usage checked for %d (%s)', $read, $usageDone, $elapsed()));
+            // every record looked at (owners of usage, files, details) stays in the ORM cache, so memory
+            // and time would grow with every round until a site with thousands of files runs out
+            unset($details, $needUsage);
+            DataObject::flush_and_destroy_cache();
+            gc_collect_cycles();
+
+            $output->writeln(sprintf('   %d files read, usage checked for %d (%s, %d MB memory)', $read, $usageDone, $elapsed(), (int) round(memory_get_usage() / 1048576)));
             if ($limit > 0 && $read >= $limit) {
                 $output->writeln('   stopping: limit reached.');
                 break;

@@ -10,7 +10,7 @@
                     <input type="radio" name="Other" value="$ID">
                     <span class="ao-mini">
                         <span class="ao-mini__thumb">$File.CMSThumbnail</span>
-                        <span class="ao-mini__text"><strong>$Name</strong><small>$FolderPath, $SizeHuman<% if $Dimensions %>, $Dimensions<% end_if %>, $UsageText</small><small class="ao-mini__reason">$Reason</small></span>
+                        <span class="ao-mini__text"><% include Sunnysideup\AssetsOverview\Admin\AssetsOverviewAdmin_PathDiff %><small>$SizeHuman<% if $Dimensions %>, $Dimensions<% end_if %>, $UsageText</small><small class="ao-mini__reason">$Reason</small></span>
                     </span>
                 </label>
             <% end_loop %>

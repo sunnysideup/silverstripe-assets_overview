@@ -25,6 +25,7 @@ use Sunnysideup\AssetsOverview\Admin\AssetsOverviewAdmin;
  *
  * @property string $Title
  * @property string $URL
+ * @property string $Note
  */
 class FileSource extends DataObject
 {
@@ -37,6 +38,7 @@ class FileSource extends DataObject
     private static array $db = [
         'Title' => 'Varchar(100)',
         'URL' => 'Varchar(255)',
+        'Note' => 'Text',
     ];
 
     private static array $has_many = [
@@ -50,6 +52,8 @@ class FileSource extends DataObject
     private static array $summary_fields = [
         'Title' => 'Title',
         'URL' => 'Website',
+        'FileCount' => 'Linked files',
+        'Note.Summary' => 'Note',
     ];
 
     private static string $default_sort = '"Title" ASC';
@@ -65,6 +69,14 @@ class FileSource extends DataObject
         'Own photography' => '',
         'Paid stock library' => '',
     ];
+
+    /**
+     * Number of files linked to this source (shown in the list of sources).
+     */
+    public function getFileCount(): int
+    {
+        return $this->isInDB() ? $this->Files()->count() : 0;
+    }
 
     /**
      * The files that have this source: a list to look at (with a thumbnail), to link existing

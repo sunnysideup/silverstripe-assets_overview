@@ -36,10 +36,14 @@
 .ao-icon--muted { color: #778; }
 .ao-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
+/* the CMS has no badge for a published record: same look as its Draft / Modified badge (versioned-admin), in the CMS's "live" green */
+.badge.status-published { background-color: #e5f3e5; border-color: #008a00; color: #008a00; }
+
 /* the expanded row */
 .ao-grid tr.ao-expanded > td { padding: 0.75rem 1rem 1rem; border-top: 0; background: #fbfcfd; cursor: default; }
-.ao-detail { position: relative; display: grid; grid-template-columns: minmax(0, 3fr) minmax(300px, 2fr); gap: 1rem 1.75rem; align-items: start; }
-.ao-detail__main { display: grid; gap: 1rem; }
+/* first column: preview and file info; second column: usage and look-alikes */
+.ao-detail { position: relative; display: grid; grid-template-columns: minmax(300px, 2fr) minmax(0, 3fr); gap: 2rem; padding: 20px 61px; align-items: start; }
+.ao-detail__main { display: grid; gap: 1rem; min-width: 0; }
 .ao-detail__lists { display: grid; gap: 1.25rem; min-width: 0; }
 
 /* each section (used in, same name, look-alikes) is a box with a real heading */
@@ -54,21 +58,12 @@
 .ao-info { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.2rem 1rem; margin: 0 0 0.75rem; }
 .ao-info dt { font-weight: 600; color: #566; }
 .ao-info dd { margin: 0; overflow-wrap: anywhere; }
-.ao-actions { grid-column: 1 / -1; padding-right: 14rem; display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
+.ao-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
 .ao-saved { margin-left: 0.5rem; color: #2a7a3b; font-size: 0.85em; }
 
 .ao-usage, .ao-others { list-style: none; margin: 0; padding: 0; }
 .ao-usage li { padding: 0.15rem 0; }
-.ao-sourcepicker { display: inline-flex; align-items: center; gap: 0.4rem; margin: 0 0 0 0.5rem; font-weight: normal; }
-.ao-sourcepicker > span { font-weight: 600; }
-.ao-sourcepicker select { width: 26rem; max-width: 100%; background-color: transparent; border: 1px solid #7a8794; border-radius: 4px; padding: 0.3rem 2rem 0.3rem 0.6rem; cursor: pointer;
-    -webkit-appearance: none; appearance: none;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%23445' stroke-width='2'/%3E%3C/svg%3E");
-    background-repeat: no-repeat; background-position: right 0.7rem center; }
-.ao-sourcepicker select:hover { border-color: #1f2d3d; }
 .ao-orphan td { background: #fff4d6; }
-.ao-fullimg { display: block; max-width: 100%; min-width: 160px; height: auto; margin: 0 auto 0.25rem; }
-.ao-corner { position: absolute; top: 0; right: 0; color: #667; font-size: 0.75em; text-align: right; }
 
 /* where a file is used: as wide as it needs to be, with cell borders */
 .ao-table { width: auto; max-width: 100%; border-collapse: collapse; }
@@ -84,6 +79,13 @@
 .ao-mini__text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .ao-mini__text small { color: #667; }
 .ao-mini__reason { font-style: italic; }
+/* folder and file name on their own lines; what differs from the file being looked at is marked */
+.ao-mini__path { display: flex; gap: 0.6rem; align-items: baseline; }
+.ao-mini__label { flex: 0 0 5.2rem; color: #667; font-size: 0.8em; }
+.ao-mini__value { min-width: 0; overflow-wrap: anywhere; }
+.ao-mini__diff { color: #8a1c14; font-size: 0.85em; font-weight: 600; }
+mark.ao-diff { background: #ffd9d6; color: #8a1c14; padding: 0 1px; border-radius: 2px; }
+mark.ao-diff--gap { display: inline-block; min-width: 0.45em; height: 1em; vertical-align: text-bottom; }
 .ao-candidate { display: block; cursor: pointer; }
 
 /* dialogs */
@@ -103,7 +105,6 @@
 
 /* a file that is only on disk: one column, on the left */
 .ao-detail--disk { grid-template-columns: minmax(0, 1fr); max-width: 760px; }
-.ao-detail--disk .ao-actions { padding-right: 0; }
 
 /* move dialog */
 .ao-folder-search { display: block; margin: 0.5rem 0; }

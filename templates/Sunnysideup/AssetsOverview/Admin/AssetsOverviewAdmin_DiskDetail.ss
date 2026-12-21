@@ -9,7 +9,7 @@
         <% if $PreviewURL %>
             <button type="button" class="ao-previewbtn" data-ao-preview="$PreviewURL" data-ao-kind="$PreviewKind" data-ao-name="$Name" title="Show large preview">
                 <% if $PreviewKind == 'image' %><img src="$PreviewURL" alt="" loading="lazy"><% end_if %>
-                <span>Large preview</span>
+                <% if $PreviewKind != 'image' %><span>Large preview</span><% end_if %>
             </button>
         <% end_if %>
     </div>

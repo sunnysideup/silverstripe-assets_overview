@@ -485,40 +485,17 @@
         const result = await postJson('setsource', data);
         select.disabled = false;
         message.textContent = result.ok ? 'Saved' : (result.message || 'Not saved');
-        if (!result.ok) {
-            return;
+        if (result.ok) {
+            window.setTimeout(() => {
+                message.textContent = '';
+            }, 2500);
         }
-        // keep the list in the expanded row (if it is open) in step
-        const row = select.closest('tr');
-        const expanded = row ? expandedRowOf(row) : null;
-        const other = expanded ? expanded.querySelector('select[data-ao-source]') : null;
-        if (other) {
-            other.value = select.value;
-        }
-        window.setTimeout(() => {
-            message.textContent = '';
-        }, 2500);
     }
 
     document.addEventListener('change', async (event) => {
         const target = event.target instanceof Element ? event.target : null;
         if (target && target.matches('[data-ao-source-inline]')) {
             await saveInlineSource(target);
-            return;
-        }
-        if (!target || !target.matches('[data-ao-source]')) {
-            return;
-        }
-        const message = target.closest('.ao-actions').querySelector('[data-ao-source-message]');
-        const data = tokenData();
-        data.append('ID', fileId(target));
-        data.append('SourceID', target.value);
-        message.textContent = 'Saving...';
-        const result = await postJson('setsource', data);
-        message.textContent = result.message || '';
-        const current = target.closest('.ao-detail').querySelector('[data-ao-source-current]');
-        if (result.ok && current) {
-            current.textContent = target.options[target.selectedIndex].text;
         }
     });
 
@@ -529,4 +506,23 @@
             await submitForm(form);
         }
     });
+
+    /**
+     * The browser was opened for one file (address ends in ?FileID=123, e.g. from the "Open in file
+     * browser" link of a same-name or look-alike file): show its details straight away.
+     */
+    function openFileFromAddress() {
+        const id = new URLSearchParams(window.location.search).get('FileID');
+        const button = id && /^\d+$/.test(id) ? document.querySelector('.ao-grid .ao-expand[data-ao-file="' + id + '"]') : null;
+        const row = button ? button.closest('tr.ss-gridfield-item') : null;
+        if (row && button.getAttribute('aria-expanded') !== 'true') {
+            toggleRow(row);
+        }
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', openFileFromAddress);
+    } else {
+        openFileFromAddress();
+    }
 })();
