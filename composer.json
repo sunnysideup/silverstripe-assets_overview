@@ -25,7 +25,8 @@
         "sunnysideup/flush": "dev-main",
         "jenssegers/imagehash": "^0.11",
         "silverstripe/asset-admin": "^3.0",
-        "sunnysideup/yes-no-any-filter": "dev-main"
+        "sunnysideup/yes-no-any-filter": "dev-main",
+        "sunnysideup/resize-all-images": "dev-main"
     },
     "suggest": {
         "inceddy/image-compare": "compare image similarities",

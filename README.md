@@ -100,6 +100,10 @@ The endpoints that show or work things out (details and dialogs) only answer req
 
 Every action that changes something is a POST that needs the CMS security token, and also checks the permissions on the records it changes: delete needs `canDelete` of the file, move needs `canEdit` of the file and of the folder, merge needs `canDelete` of the file to remove, `canEdit` of the file to keep and `canEdit` of every record that uses the file, source needs `canEdit` of the file, "add to the database" needs `canCreate` of files. Actions that only fill the cache table (refresh, read files, look for files on disk) need the token and ADMIN, nothing more.
 
+### Missing files and wrong hashes
+
+A file that is in the database but not found on disk is often just a file with a wrong hash (copied, migrated or overwritten outside of Silverstripe). While a row is built or refreshed (the scan task, the browser's "Add them now", a file written or published, the row's refresh), a missing file with a filename is passed to the central `FileHasher` of `sunnysideup/resize-all-images`. If the file is on disk under another hash, the hash is fixed in `File`, `File_Live` and `File_Versions`, and the row shows the file as on disk. Files that are found are never touched. The scan task prints how many hashes it fixed. Switch off with `Sunnysideup\AssetsOverview\Api\FileIndexer.fix_hashes_of_missing_files: false`. Files that are not on disk at all stay "missing from disk".
+
 ### Configuration
 
 See `_config/config.yml` (`FileIndexer`) for the size and dimension warnings, the look-alike distance, and the classes excluded from the usage check.

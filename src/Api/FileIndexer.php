@@ -16,6 +16,7 @@ use SilverStripe\ORM\DataList;
 use SilverStripe\ORM\DB;
 use Sunnysideup\AssetsOverview\Files\AllFilesInfo;
 use Sunnysideup\AssetsOverview\Model\FileDetail;
+use Sunnysideup\ResizeAllImages\Api\FileHasher;
 
 /**
  * Keeps FileDetail (one row for every file) in step with reality:
@@ -57,12 +58,22 @@ class FileIndexer
     private static bool $ignore_files_in_version_history = true;
 
     /**
+     * A file that is in the database but not found on disk may have a wrong hash (the file is
+     * there, but its hash in the database is out of date). The central fixer of
+     * sunnysideup/resize-all-images looks for such files and corrects the hash. Only missing
+     * files are looked at.
+     */
+    private static bool $fix_hashes_of_missing_files = true;
+
+    /**
      * Disk files that are not "real" files are left out, using the same rules as the older
      * overview of this module (AllFilesInfo.not_real_file_substrings, and error pages).
      */
     private static array $extra_ignored_substrings = [];
 
     protected static ?array $popcount = null;
+
+    protected int $hashesFixed = 0;
 
     protected function table(): string
     {
@@ -81,6 +92,7 @@ class FileIndexer
      */
     public function syncFile(File $file, ?FileDetail $detail = null, bool $write = true): FileDetail
     {
+        $file = $this->repairedFile($file);
         $detail ??= FileDetail::get_for_file((int) $file->ID) ?? FileDetail::create();
         $path = trim((string) $file->getFilename(), '/');
         $extension = strtolower((string) $file->getExtension());
@@ -100,6 +112,40 @@ class FileIndexer
         }
 
         return $detail;
+    }
+
+    /**
+     * How many file hashes were fixed by this object (since it was made).
+     */
+    public function getHashesFixed(): int
+    {
+        return $this->hashesFixed;
+    }
+
+    /**
+     * If the file is in the database but not found on disk, fix its hash when the file is there under
+     * another hash. Returns the file loaded again (with the new hash) when it was fixed, otherwise
+     * the file you gave. Files that are found are not touched, so this costs nothing for healthy files.
+     */
+    public function repairedFile(File $file): File
+    {
+        if (
+            ! $this->config()->get('fix_hashes_of_missing_files')
+            || (int) $file->ID <= 0
+            || trim((string) $file->getFilename(), '/') === ''
+            || $file->exists()
+        ) {
+            return $file;
+        }
+
+        $result = FileHasher::singleton()->fix($file);
+        if ($result['status'] !== FileHasher::STATUS_FIXED) {
+            return $file;
+        }
+
+        ++$this->hashesFixed;
+
+        return File::get()->byID((int) $file->ID) ?? $file;
     }
 
     public function statusOf(File $file): string

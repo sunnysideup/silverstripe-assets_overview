@@ -22,7 +22,8 @@ use Symfony\Component\Console\Input\InputOption;
  * Builds and refreshes the table behind the file browser (admin/assets-browser), one row for
  * every file. Made for a nightly cron job on sites with thousands of files. In order:
  *
- *  1. a row for every file in the database (name, path, status, source, on disk or not)
+ *  1. a row for every file in the database (name, path, status, source, on disk or not). A file that is
+ *     not found on disk may just have a wrong hash: that is fixed (FileHasher in resize-all-images)
  *  2. rows for files that are on disk but not in the database
  *  3. reading new and changed files: size, dimensions, image hash, colour
  *  4. (with --usage) where each file is used
@@ -86,7 +87,7 @@ class ScanFilesTask extends BuildTask
         }
 
         $removed = $indexer->removeRowsForDeletedFiles();
-        $output->writeln('   done, ' . $removed . ' rows of deleted files removed.');
+        $output->writeln('   done, ' . $removed . ' rows of deleted files removed, ' . $indexer->getHashesFixed() . ' hashes of missing files fixed.');
 
         if (! $input->getOption('skip-disk')) {
             $output->writeln('2. Files on disk that are not in the database...');

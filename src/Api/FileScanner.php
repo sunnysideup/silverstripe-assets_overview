@@ -111,6 +111,8 @@ class FileScanner
             return null;
         }
 
+        // a missing file may only have a wrong hash: fix that first, so the hash we store is the right one
+        $file = FileIndexer::singleton()->repairedFile($file);
         // identity first (name, path, status, source, on disk), then what reading the file tells us
         $detail = FileIndexer::singleton()->syncFile($file, $detail, false);
         $detail->ContentHash = self::hash_of($file);
