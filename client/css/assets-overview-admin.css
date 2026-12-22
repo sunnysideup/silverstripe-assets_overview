@@ -34,10 +34,13 @@
 .ao-icon--warn { color: #9a6700; }
 .ao-icon--bad { color: #b3261e; }
 .ao-icon--muted { color: #778; }
+.ao-icon--orphan { color: #7b3fa0; }
+.ao-icon--dimension { color: #0b6e8a; }
 .ao-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 /* the CMS has no badge for a published record: same look as its Draft / Modified badge (versioned-admin), in the CMS's "live" green */
 .badge.status-published { background-color: #e5f3e5; border-color: #008a00; color: #008a00; }
+.badge.status-missing { background-color: #fbe9e7; border: 1px solid #b3261e; color: #b3261e; }
 
 /* the expanded row */
 .ao-grid tr.ao-expanded > td { padding: 0.75rem 1rem 1rem; border-top: 0; background: #fbfcfd; cursor: default; }

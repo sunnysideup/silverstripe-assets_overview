@@ -238,7 +238,8 @@ class FileDetail extends DataObject implements Flushable
         $this->HasSource = (int) $this->SourceID > 0;
         $this->IsScanned = (bool) $this->ContentHash || (! $this->InDatabase && $this->SizeBytes > 0);
         $this->IsLarge = (int) $this->SizeBytes >= (int) $indexer->config()->get('warn_size_bytes');
-        $this->UsageState = $this->UsageChecked ? ((int) $this->UsageCount > 0 ? 'used' : 'unused') : '';
+        // used only in blocks that are on no page is not in use
+        $this->UsageState = $this->UsageChecked ? ((int) $this->UsageCount > 0 && ! $this->OnlyInOrphans ? 'used' : 'unused') : '';
         if (! $this->Category) {
             $this->Category = $indexer->categoryFor((string) $this->Extension);
         }
@@ -292,17 +293,15 @@ class FileDetail extends DataObject implements Flushable
         }
 
         if ($this->InDatabase && ! $this->OnDisk) {
-            $add('font-icon-attention', 'ao-icon--bad', 'In the database but missing from disk');
-        }
-
-        if ($this->UsageState === 'unused') {
-            $add('font-icon-block', 'ao-icon--warn', 'Not used anywhere that we could find');
-        } elseif ($this->UsageState === 'used') {
-            $add('font-icon-link', 'ao-icon--ok', 'Used in ' . $this->UsageCount . ' place(s)', (int) $this->UsageCount);
+            $add('font-icon-cancel-circled', 'ao-icon--bad', 'In the database but missing from disk');
         }
 
         if ($this->OnlyInOrphans) {
-            $add('font-icon-attention', 'ao-icon--bad', 'Only used in blocks that are not on any page, so not really in use');
+            $add('font-icon-link-broken', 'ao-icon--orphan', 'Only used in blocks that are not on any page, so not really in use');
+        } elseif ($this->UsageState === 'unused') {
+            $add('font-icon-block', 'ao-icon--warn', 'Not used anywhere that we could find');
+        } elseif ($this->UsageState === 'used') {
+            $add('font-icon-link', 'ao-icon--ok', 'Used in ' . $this->UsageCount . ' place(s)', (int) $this->UsageCount);
         }
 
         if ($this->SameNameCount > 0) {
@@ -320,11 +319,11 @@ class FileDetail extends DataObject implements Flushable
         if ($this->SizeBytes >= (int) $config->get('bad_size_bytes')) {
             $add('font-icon-attention', 'ao-icon--bad', 'Very large file');
         } elseif ($this->SizeBytes >= (int) $config->get('warn_size_bytes')) {
-            $add('font-icon-attention', 'ao-icon--warn', 'Large file');
+            $add('font-icon-resize', 'ao-icon--warn', 'Large file');
         }
 
         if (max((int) $this->Width, (int) $this->Height) >= (int) $config->get('warn_dimension')) {
-            $add('font-icon-icon-enlarge', 'ao-icon--warn', 'Very large image (' . $this->Width . ' x ' . $this->Height . ' pixels)');
+            $add('font-icon-icon-enlarge', 'ao-icon--dimension', 'Very large image (' . $this->Width . ' x ' . $this->Height . ' pixels)');
         }
 
         if ($this->InDatabase && $this->Status !== 'published' && $this->Status !== '') {
@@ -413,7 +412,24 @@ class FileDetail extends DataObject implements Flushable
 
     public function getStatusCell(): DBField
     {
-        return $this->html($this->getStatusFlagMarkup('ss-gridfield-badge'));
+        $missing = $this->InDatabase && ! $this->OnDisk
+            ? '<span class="badge status-missing ss-gridfield-badge">Missing from disk</span>'
+            : '';
+
+        return $this->html($this->getStatusFlagMarkup('ss-gridfield-badge') . $missing);
+    }
+
+    /**
+     * "Used in" for the CSV export.
+     */
+    public function getUsedExport(): string
+    {
+        return match (true) {
+            ! $this->InDatabase => '',
+            ! $this->UsageState => 'not checked',
+            (bool) $this->OnlyInOrphans => 'not in use (' . (int) $this->UsageCount . ' blocks on no page)',
+            default => (string) (int) $this->UsageCount,
+        };
     }
 
     public function getStatusLabel(): string
@@ -456,8 +472,17 @@ class FileDetail extends DataObject implements Flushable
 
     public function getUsedCell(): DBField
     {
-        if ($this->UsageState === '') {
-            return $this->html('<span class="ao-muted" title="Not looked up yet. Open this row, or run the overnight scan task.">not checked</span>');
+        if (! $this->InDatabase) {
+            return $this->html('<span class="ao-muted">-</span>');
+        }
+
+        // an empty value is stored as NULL or '', depending on how it was written
+        if (! $this->UsageState) {
+            return $this->html('<span class="ao-muted" title="Not looked up yet. Open this row, or use Update file details.">not checked</span>');
+        }
+
+        if ($this->OnlyInOrphans) {
+            return $this->html('Not in use<small class="ao-path">' . (int) $this->UsageCount . ' block(s) on no page</small>');
         }
 
         return $this->html((string) (int) $this->UsageCount);

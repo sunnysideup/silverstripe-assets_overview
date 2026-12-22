@@ -65,7 +65,8 @@ class AssetsOverviewAdmin extends ModelAdmin
     private static int $page_size = 25;
 
     /**
-     * Files given a row per click on "add to the list" / read per click on "read files".
+     * "Update file details" works in rounds: files whose row is brought up to date, and files
+     * read (size, hash, colour), per request.
      */
     private static int $build_chunk_size = 300;
 
@@ -114,10 +115,11 @@ class AssetsOverviewAdmin extends ModelAdmin
         'movefile' => 'ADMIN',
         'setsource' => 'ADMIN',
         'refresh' => 'ADMIN',
-        'buildlist' => 'ADMIN',
+        'syncbatch' => 'ADMIN',
         'scandisk' => 'ADMIN',
         'scanbatch' => 'ADMIN',
         'usagebatch' => 'ADMIN',
+        'finishupdate' => 'ADMIN',
     ];
 
     /**
@@ -140,10 +142,11 @@ class AssetsOverviewAdmin extends ModelAdmin
         'movefile' => 'movefile',
         'setsource' => 'setsource',
         'refresh' => 'refresh',
-        'buildlist' => 'buildlist',
+        'syncbatch' => 'syncbatch',
         'scandisk' => 'scandisk',
         'scanbatch' => 'scanbatch',
         'usagebatch' => 'usagebatch',
+        'finishupdate' => 'finishupdate',
     ];
 
     /**
@@ -228,7 +231,7 @@ class AssetsOverviewAdmin extends ModelAdmin
             'InDatabase' => 'In database',
             'OnDisk' => 'On disk',
             'Status' => 'Status',
-            'UsageCount' => 'Used in',
+            'UsedExport' => 'Used in',
             'SameNameCount' => 'Same name',
             'DuplicateCount' => 'Identical',
             'LooksSameCount' => 'Look-alikes',
@@ -321,7 +324,7 @@ class AssetsOverviewAdmin extends ModelAdmin
             'Info' => $info,
             'PreviewURL' => $isPublic ? Controller::join_links(Director::baseURL(), ASSETS_DIR, implode('/', array_map('rawurlencode', explode('/', (string) $row->DiskPath)))) : '',
             'PreviewKind' => $isImage ? 'image' : (strtolower((string) $row->Extension) === 'pdf' ? 'pdf' : 'other'),
-            'DownloadLink' => $this->Link('diskdownload') . '?ID=' . $row->ID,
+            'DownloadLink' => $this->endpointLink('diskdownload') . '?ID=' . $row->ID,
             'SecurityID' => SecurityToken::inst()->getValue(),
         ]);
     }
@@ -379,18 +382,22 @@ class AssetsOverviewAdmin extends ModelAdmin
     }
 
     /**
-     * Give files that have no row yet a row (a few hundred per call).
+     * Bring the rows of the next files in the database up to date (new files, status, missing from
+     * disk). The browser calls this again and again, passing back `last` as `after`.
      */
-    public function buildlist(HTTPRequest $request): HTTPResponse
+    public function syncbatch(HTTPRequest $request): HTTPResponse
     {
         if (! $this->postIsAllowed($request)) {
             return $this->json(['ok' => false, 'message' => 'Please reload the page and try again (security token).'], 400);
         }
 
-        $remaining = FileIndexer::singleton()->syncMissingChunk((int) $this->config()->get('build_chunk_size'));
-        FileIndexer::singleton()->updateNameAndDuplicateCounts();
+        Environment::increaseTimeLimitTo(120);
+        $indexer = FileIndexer::singleton();
+        $after = max(0, (int) $request->postVar('after'));
+        $last = $indexer->syncDatabaseChunk($after, max(1, (int) $this->config()->get('build_chunk_size')));
+        $remaining = $last > 0 ? $indexer->databaseFiles()->filter('ID:GreaterThan', $last)->count() : 0;
 
-        return $this->json(['ok' => true, 'remaining' => $remaining]);
+        return $this->json(['ok' => true, 'last' => $last, 'remaining' => $remaining]);
     }
 
     /**
@@ -402,6 +409,7 @@ class AssetsOverviewAdmin extends ModelAdmin
             return $this->json(['ok' => false, 'message' => 'Please reload the page and try again (security token).'], 400);
         }
 
+        Environment::increaseTimeLimitTo(300);
         $stats = FileIndexer::singleton()->syncDisk();
         FileIndexer::singleton()->removeRowsForDeletedFiles();
 
@@ -409,7 +417,8 @@ class AssetsOverviewAdmin extends ModelAdmin
     }
 
     /**
-     * Read the next few files that have not been read yet (size, hash, colour).
+     * Read the next few files that have not been read yet (size, hash, colour). `after` / `last` as
+     * for usagebatch, so a file that can not be read is not tried over and over.
      */
     public function scanbatch(HTTPRequest $request): HTTPResponse
     {
@@ -417,20 +426,25 @@ class AssetsOverviewAdmin extends ModelAdmin
             return $this->json(['ok' => false, 'message' => 'Please reload the page and try again (security token).'], 400);
         }
 
-        $todo = FileDetail::get()->filter(['InDatabase' => 1, 'OnDisk' => 1, 'IsScanned' => 0]);
-        $done = 0;
-        foreach ($todo->limit((int) $this->config()->get('scan_batch_size')) as $row) {
+        Environment::increaseTimeLimitTo(120);
+        $after = max(0, (int) $request->postVar('after'));
+        $todo = FileDetail::get()->filter(['InDatabase' => 1, 'OnDisk' => 1, 'IsScanned' => 0, 'FileID:GreaterThan' => $after]);
+        $last = $after;
+        foreach ($todo->sort('FileID')->limit(max(1, (int) $this->config()->get('scan_batch_size'))) as $row) {
+            $last = (int) $row->FileID;
             $file = $row->File();
             if ($file instanceof File && $file->exists()) {
-                FileScanner::singleton()->scan($file, $row);
-                ++$done;
+                try {
+                    FileScanner::singleton()->scan($file, $row);
+                } catch (Throwable $throwable) {
+                    Injector::inst()->get(LoggerInterface::class)->warning('Reading file #' . $last . ' failed: ' . $throwable->getMessage(), ['exception' => $throwable]);
+                }
             }
         }
 
-        SimilarFinder::reset();
-        FileIndexer::singleton()->updateNameAndDuplicateCounts();
+        $remaining = $last === $after ? 0 : $todo->filter('FileID:GreaterThan', $last)->count();
 
-        return $this->json(['ok' => true, 'done' => $done, 'remaining' => $done === 0 ? 0 : $todo->count()]);
+        return $this->json(['ok' => true, 'last' => $last, 'remaining' => $remaining]);
     }
 
     /**
@@ -461,6 +475,23 @@ class AssetsOverviewAdmin extends ModelAdmin
         $remaining = $ids === [] ? 0 : $todo->filter('FileID:GreaterThan', $last)->count();
 
         return $this->json(['ok' => true, 'done' => count($files), 'last' => $last, 'remaining' => $remaining]);
+    }
+
+    /**
+     * The last step of "Update file details": counts that compare every file with every other.
+     */
+    public function finishupdate(HTTPRequest $request): HTTPResponse
+    {
+        if (! $this->postIsAllowed($request)) {
+            return $this->json(['ok' => false, 'message' => 'Please reload the page and try again (security token).'], 400);
+        }
+
+        Environment::increaseTimeLimitTo(300);
+        SimilarFinder::reset();
+        FileIndexer::singleton()->updateNameAndDuplicateCounts();
+        FileIndexer::singleton()->updateLookalikeCounts();
+
+        return $this->json(['ok' => true, 'remaining' => 0]);
     }
 
     protected function diskRowFromRequest(HTTPRequest $request, bool $post = false): ?FileDetail
@@ -618,7 +649,7 @@ class AssetsOverviewAdmin extends ModelAdmin
             'ID' => $file->ID,
             'Name' => $file->Name,
             'Candidates' => $candidates,
-            'PlanLink' => $this->Link('mergeplan'),
+            'PlanLink' => $this->endpointLink('mergeplan'),
         ]);
     }
 
@@ -646,7 +677,7 @@ class AssetsOverviewAdmin extends ModelAdmin
             'CurrentFolder' => $this->folderOf($file),
             'IsClean' => $clean,
             'PathLinkCount' => $this->countPathLinkOwners($file),
-            'FoldersLink' => $this->Link('folders'),
+            'FoldersLink' => $this->endpointLink('folders'),
             'SecurityID' => SecurityToken::inst()->getValue(),
         ]);
     }
@@ -963,7 +994,11 @@ class AssetsOverviewAdmin extends ModelAdmin
             'FolderPath' => $folder === '.' ? '(top level)' : $folder,
             'SizeHuman' => $file->exists() ? File::format_size((int) $file->getAbsoluteSize()) : 'missing',
             'Dimensions' => $detail instanceof FileDetail && $detail->Width ? $detail->Width . ' x ' . $detail->Height : '',
-            'UsageText' => $detail instanceof FileDetail && $detail->UsageChecked ? 'used ' . $detail->UsageCount . 'x' : 'usage not checked',
+            'UsageText' => match (true) {
+                ! $detail instanceof FileDetail || ! $detail->UsageChecked => 'usage not checked',
+                (bool) $detail->OnlyInOrphans => 'not in use',
+                default => 'used ' . $detail->UsageCount . 'x',
+            },
             'Reason' => $reason,
             'Status' => $this->statusBadge($file),
             'PreviewURL' => $file->exists() ? $file->getURL() : '',
@@ -1099,7 +1134,16 @@ class AssetsOverviewAdmin extends ModelAdmin
 
     protected function actionLink(string $action, int $id): string
     {
-        return $this->Link($action) . '?ID=' . $id;
+        return $this->endpointLink($action) . '?ID=' . $id;
+    }
+
+    /**
+     * Address of one of our actions. Not Link($action): ModelAdmin only adds the model to the address
+     * when there is no action, and without it the action is read as the model (a server error).
+     */
+    protected function endpointLink(string $action): string
+    {
+        return Controller::join_links($this->Link(), $action);
     }
 
     /**

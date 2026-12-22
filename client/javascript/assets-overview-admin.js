@@ -17,8 +17,10 @@
 
     /** @type {HTMLDialogElement|null} */
     let dialog = null;
-    /** True when the page needs reloading after the dialog closes (a merge changed other rows). */
+    /** True when the list needs reloading after the dialog closes (a move or merge changed rows). */
     let reloadOnClose = false;
+    /** True while "Update file details" is running. */
+    let updating = false;
 
     /**
      * @returns {HTMLElement|null} the element with the endpoint address and security token
@@ -100,11 +102,26 @@
         dialog.append(close, content);
         dialog.addEventListener('close', () => {
             if (reloadOnClose) {
-                window.location.reload();
+                reloadOnClose = false;
+                reloadList();
             }
         });
         document.body.appendChild(dialog);
         return dialog;
+    }
+
+    /**
+     * Reload just the list, so the filters, sorting and page number are kept.
+     *
+     * @param {function} [done] called when the new list is in place
+     */
+    function reloadList(done) {
+        const grid = document.querySelector('.ao-grid');
+        if (grid && window.jQuery && window.jQuery.fn.entwine) {
+            window.jQuery(grid).entwine('ss').reload({}, done);
+        } else {
+            window.location.reload();
+        }
     }
 
     /**
@@ -333,42 +350,62 @@
     }
 
     /**
-     * Run a batch endpoint again and again until nothing is left (or it fails), showing progress.
-     *
-     * @param {HTMLElement} button a [data-ao-batch] button
+     * @param {string} text shown next to the "Update file details" button
      */
-    async function runBatches(button) {
+    function showProgress(text) {
         const progress = document.querySelector('[data-ao-progress]');
-        const label = button.dataset.aoBatchText || '';
-        button.disabled = true;
-        let after = 0;
-        for (;;) {
-            const data = tokenData();
-            if (button.dataset.aoBatch === 'usagebatch') {
-                // each round carries on after the last file of the one before
-                data.append('after', String(after));
-                data.append('refresh', button.dataset.aoRefresh ? '1' : '');
-            }
-            const result = await postJson(button.dataset.aoBatch, data);
-            if (!result.ok) {
-                progress.textContent = result.message || 'Stopped.';
-                button.disabled = false;
-                return;
-            }
-            if (button.dataset.aoBatch === 'scandisk') {
-                progress.textContent = result.found + ' files on disk are not in the database (' + result.added + ' new). Filter on "In the database: No" to see them. Reload the page to refresh the list.';
-                button.disabled = false;
-                return;
-            }
-            if (result.last !== undefined) {
-                after = result.last;
-            }
-            if (!result.remaining || (result.done === 0 && result.last === undefined)) {
-                progress.textContent = 'Done. Reload the page to see the new details.';
-                return;
-            }
-            progress.textContent = result.remaining + ' ' + label + '...';
+        if (progress) {
+            progress.textContent = text;
         }
+    }
+
+    /**
+     * Do all the work behind the list, step by step and a few files per request, until done.
+     *
+     * @param {HTMLElement} button the [data-ao-update] button
+     */
+    async function updateDetails(button) {
+        if (updating) {
+            return;
+        }
+        updating = true;
+        button.disabled = true;
+        const recheck = button.dataset.aoRecheck ? '1' : '';
+        const steps = [
+            ['syncbatch', 'checking files in the database'],
+            ['scandisk', 'looking for files that are only on disk'],
+            ['scanbatch', 'reading files'],
+            ['usagebatch', 'finding where files are used'],
+            ['finishupdate', 'comparing files'],
+        ];
+        try {
+            for (let step = 0; step < steps.length; step++) {
+                const [action, text] = steps[step];
+                const label = 'Step ' + (step + 1) + ' of ' + steps.length + ', ' + text;
+                showProgress(label + '...');
+                let after = 0;
+                let result;
+                do {
+                    const data = tokenData();
+                    // each round carries on after the last file of the one before
+                    data.append('after', String(after));
+                    data.append('refresh', action === 'usagebatch' ? recheck : '');
+                    result = await postJson(action, data);
+                    if (!result.ok) {
+                        throw new Error(result.message || 'Stopped.');
+                    }
+                    after = result.last || 0;
+                    if (result.remaining) {
+                        showProgress(label + ' (' + result.remaining + ' to go)...');
+                    }
+                } while (result.remaining);
+            }
+            reloadList(() => showProgress('Done. All file details are up to date.'));
+        } catch (e) {
+            showProgress(e.message + ' Click the button again to carry on.');
+            button.disabled = false;
+        }
+        updating = false;
     }
 
     document.addEventListener('click', async (event) => {
@@ -458,9 +495,9 @@
             return;
         }
 
-        const batch = target.closest('[data-ao-batch]');
-        if (batch) {
-            await runBatches(batch);
+        const update = target.closest('[data-ao-update]');
+        if (update) {
+            await updateDetails(update);
             return;
         }
 

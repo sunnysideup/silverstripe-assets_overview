@@ -69,7 +69,10 @@ class FileIndexer
      * Disk files that are not "real" files are left out, using the same rules as the older
      * overview of this module (AllFilesInfo.not_real_file_substrings, and error pages).
      */
-    private static array $extra_ignored_substrings = [];
+    private static array $extra_ignored_substrings = [
+        '/_tinymce/',
+        '/web.config',
+    ];
 
     protected static ?array $popcount = null;
 
