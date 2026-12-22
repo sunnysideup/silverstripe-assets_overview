@@ -13,12 +13,12 @@ use SilverStripe\Forms\FormAction;
 use SilverStripe\Forms\GridField\GridFieldDetailForm_ItemRequest;
 use SilverStripe\Forms\Form;
 use SilverStripe\Core\Validation\ValidationResult;
-use Sunnysideup\AssetsOverview\Admin\FileSourceAdmin;
+use Sunnysideup\AssetsOverview\Admin\AssetsOverviewAdmin;
 use Sunnysideup\AssetsOverview\Model\FileSource;
 
 /**
- * Adds a "Merge into another source" button to the edit form of a file source (File sources
- * admin). The source to merge into and the confirmation tick box are fields on the form, see
+ * Adds a "Merge into another source" button to the edit form of a file source (Sources tab of the
+ * file browser). The source to merge into and the confirmation tick box are fields on the form, see
  * FileSource::getCMSFields(). The merge itself is FileSource::mergeInto().
  *
  * @property GridFieldDetailForm_ItemRequest|FileSourceItemRequestExtension $owner
@@ -76,6 +76,6 @@ class FileSourceItemRequestExtension extends Extension
         $controller->getRequest()->addHeader('X-Pjax', 'Content');
         $controller->getResponse()->addHeader('X-Status', rawurlencode($message));
 
-        return $controller->redirect(FileSourceAdmin::singleton()->Link(), 302);
+        return $controller->redirect(AssetsOverviewAdmin::singleton()->getLinkForModelClass(FileSource::class), 302);
     }
 }

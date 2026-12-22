@@ -56,6 +56,8 @@ use Throwable;
  *
  * The rows are in FileDetail (one row for every file). The expanded part and the dialogs are
  * loaded from the small endpoints below when needed. Administrators only.
+ *
+ * The second tab is a plain list of the file sources (stock sites, own photography, etc.).
  */
 class AssetsOverviewAdmin extends ModelAdmin
 {
@@ -89,6 +91,7 @@ class AssetsOverviewAdmin extends ModelAdmin
 
     private static array $managed_models = [
         FileDetail::class => ['title' => 'Files'],
+        FileSource::class => ['title' => 'Sources'],
     ];
 
     /**
@@ -188,6 +191,10 @@ class AssetsOverviewAdmin extends ModelAdmin
     #[Override]
     protected function getGridField(): GridField
     {
+        if ($this->getModelClass() !== FileDetail::class) {
+            return parent::getGridField();
+        }
+
         $gridField = parent::getGridField()->addExtraClass('ao-grid');
 
         // "admin/assets-browser/?FileID=123" opens the browser showing just that file (the links in the
@@ -208,13 +215,16 @@ class AssetsOverviewAdmin extends ModelAdmin
     #[Override]
     protected function getGridFieldConfig(): GridFieldConfig
     {
+        if ($this->getModelClass() !== FileDetail::class) {
+            return parent::getGridFieldConfig();
+        }
+
         $columns = [
             'ThumbCell' => 'Thumbnail',
             'NameCell' => 'Title and path',
             'Folder' => 'Folder',
             'FlagsCell' => 'Flags',
             'SizeCell' => 'Size',
-            'ColourCell' => 'Colour',
             'UsedCell' => 'Used in',
             'StatusCell' => 'Status',
             'SourceCell' => 'Source',
@@ -244,7 +254,6 @@ class AssetsOverviewAdmin extends ModelAdmin
             ->addComponent(GridFieldSortableHeader::create()->setFieldSorting([
                 'NameCell' => 'Name',
                 'SizeCell' => 'SizeBytes',
-                'ColourCell' => 'ColorSortKey',
                 'UsedCell' => 'UsageCount',
                 'StatusCell' => 'Status',
                 'SourceCell' => 'Source.Title',

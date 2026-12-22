@@ -83,6 +83,8 @@ class UsageFinder
                 $detail->UsageCount = count($items);
                 // every place that uses it is a block that no page owns: the file is not really in use
                 $detail->OnlyInOrphans = $items !== [] && count(array_filter($items, static fn (array $item): bool => ! empty($item['orphan']))) === count($items);
+                // hard-coded links first, so they are never among the items cut off below
+                usort($items, static fn (array $a, array $b): int => str_contains(implode(' ', $b['via']), '(hard-coded link)') <=> str_contains(implode(' ', $a['via']), '(hard-coded link)'));
                 $detail->UsageJSON = json_encode(
                     array_slice($items, 0, (int) $this->config()->get('max_items_per_file')),
                     JSON_THROW_ON_ERROR

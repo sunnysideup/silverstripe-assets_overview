@@ -63,6 +63,9 @@ class HtmlLinkMatcher
      */
     public function matchesPath(string $html): bool
     {
+        // the editor's own [image src="..." id="12"] is an ID link: its src is not what gets used
+        $html = preg_replace('/\[(?:image|file_link)\b[^\]]*?\bid\s*=\s*["\']?\d+[^\]]*\]/i', '', $html) ?? $html;
+
         return preg_match($this->pathRegex(), $html) === 1;
     }
 

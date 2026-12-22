@@ -45,6 +45,7 @@ use Throwable;
  * @property bool $HasDuplicate
  * @property bool $HasLookalike
  * @property bool $OnlyInOrphans
+ * @property bool $HasPathLink
  * @property string $UsageState
  * @property int $SizeBytes
  * @property int $Width
@@ -91,6 +92,7 @@ class FileDetail extends DataObject implements Flushable
         'HasDuplicate' => 'Boolean',
         'HasLookalike' => 'Boolean',
         'OnlyInOrphans' => 'Boolean',
+        'HasPathLink' => 'Boolean',
         'UsageState' => 'Varchar(10)',
         'SizeBytes' => 'Int',
         'Width' => 'Int',
@@ -157,6 +159,7 @@ class FileDetail extends DataObject implements Flushable
         'SourceID' => ['filter' => 'ExactMatchFilter', 'title' => 'Which source', 'field' => DropdownField::class],
         'UsageState' => ['filter' => 'ExactMatchFilter', 'title' => 'Used on the website (only files whose usage has been checked)'],
         'OnlyInOrphans' => ['filter' => 'ExactMatchFilter', 'title' => 'Only used in blocks not on any page (so not really in use)'],
+        'HasPathLink' => ['filter' => 'ExactMatchFilter', 'title' => 'Hard-coded link in text (breaks if the file is moved or renamed)'],
         'HasSameName' => ['filter' => 'ExactMatchFilter', 'title' => 'Same file name as another file'],
         'HasDuplicate' => ['filter' => 'ExactMatchFilter', 'title' => 'Has an identical copy (same content)'],
         'HasLookalike' => ['filter' => 'ExactMatchFilter', 'title' => 'Has a look-alike image (looks the same, not identical)'],
@@ -186,7 +189,7 @@ class FileDetail extends DataObject implements Flushable
     public static function clear_all_usage(): void
     {
         DB::query(
-            'UPDATE "' . static::config()->get('table_name') . '" SET "UsageJSON" = NULL, "UsageChecked" = NULL, "UsageCount" = 0, "UsageState" = \'\', "OnlyInOrphans" = 0'
+            'UPDATE "' . static::config()->get('table_name') . '" SET "UsageJSON" = NULL, "UsageChecked" = NULL, "UsageCount" = 0, "UsageState" = \'\', "OnlyInOrphans" = 0, "HasPathLink" = 0'
         );
     }
 
@@ -206,7 +209,7 @@ class FileDetail extends DataObject implements Flushable
             return;
         }
 
-        $set = '"UsageJSON" = NULL, "UsageChecked" = NULL, "UsageCount" = 0, "UsageState" = \'\', "OnlyInOrphans" = 0';
+        $set = '"UsageJSON" = NULL, "UsageChecked" = NULL, "UsageCount" = 0, "UsageState" = \'\', "OnlyInOrphans" = 0, "HasPathLink" = 0';
         if ($hashChanged) {
             $set .= ', "ContentHash" = NULL, "Scanned" = NULL, "IsScanned" = 0';
         }
@@ -240,6 +243,7 @@ class FileDetail extends DataObject implements Flushable
         $this->IsLarge = (int) $this->SizeBytes >= (int) $indexer->config()->get('warn_size_bytes');
         // used only in blocks that are on no page is not in use
         $this->UsageState = $this->UsageChecked ? ((int) $this->UsageCount > 0 && ! $this->OnlyInOrphans ? 'used' : 'unused') : '';
+        $this->HasPathLink = str_contains((string) $this->UsageJSON, '(hard-coded link)');
         if (! $this->Category) {
             $this->Category = $indexer->categoryFor((string) $this->Extension);
         }
@@ -302,6 +306,10 @@ class FileDetail extends DataObject implements Flushable
             $add('font-icon-block', 'ao-icon--warn', 'Not used anywhere that we could find');
         } elseif ($this->UsageState === 'used') {
             $add('font-icon-link', 'ao-icon--ok', 'Used in ' . $this->UsageCount . ' place(s)', (int) $this->UsageCount);
+        }
+
+        if ($this->HasPathLink) {
+            $add('font-icon-code', 'ao-icon--bad', 'Hard-coded link in text, not an ID link: it breaks if the file is moved or renamed');
         }
 
         if ($this->SameNameCount > 0) {
@@ -512,7 +520,7 @@ class FileDetail extends DataObject implements Flushable
         $replace('Status', ['published' => 'Published', 'modified' => 'Modified (published, with unpublished changes)', 'draft' => 'Draft (not published yet)']);
         $replace('SourceID', FileSource::get()->map('ID', 'Title')->toArray());
         $replace('UsageState', ['used' => 'Used', 'unused' => 'Not used']);
-        foreach (['InDatabase', 'OnDisk', 'HasSource', 'HasSameName', 'HasDuplicate', 'HasLookalike', 'OnlyInOrphans', 'IsLarge', 'IsScanned'] as $name) {
+        foreach (['InDatabase', 'OnDisk', 'HasSource', 'HasSameName', 'HasDuplicate', 'HasLookalike', 'OnlyInOrphans', 'HasPathLink', 'IsLarge', 'IsScanned'] as $name) {
             $replace($name, array_diff_key($yesNo, ['' => true]));
         }
 

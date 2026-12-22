@@ -360,6 +360,18 @@
     }
 
     /**
+     * @param {number} seconds
+     * @returns {string} e.g. "about 5 minutes"
+     */
+    function roughDuration(seconds) {
+        if (seconds < 60) {
+            return 'less than a minute';
+        }
+        const minutes = Math.round(seconds / 60);
+        return 'about ' + minutes + (minutes === 1 ? ' minute' : ' minutes');
+    }
+
+    /**
      * Do all the work behind the list, step by step and a few files per request, until done.
      *
      * @param {HTMLElement} button the [data-ao-update] button
@@ -385,6 +397,8 @@
                 showProgress(label + '...');
                 let after = 0;
                 let result;
+                // the speed is measured from the end of the first round of the step
+                let first = null;
                 do {
                     const data = tokenData();
                     // each round carries on after the last file of the one before
@@ -396,7 +410,12 @@
                     }
                     after = result.last || 0;
                     if (result.remaining) {
-                        showProgress(label + ' (' + result.remaining + ' to go)...');
+                        first = first || { remaining: result.remaining, time: Date.now() };
+                        const done = first.remaining - result.remaining;
+                        const left = done > 0
+                            ? ', ' + roughDuration(((Date.now() - first.time) / 1000 / done) * result.remaining) + ' left for this step'
+                            : '';
+                        showProgress(label + ' (' + result.remaining + ' to go' + left + ') ...');
                     }
                 } while (result.remaining);
             }

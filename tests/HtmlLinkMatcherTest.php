@@ -29,6 +29,15 @@ class HtmlLinkMatcherTest extends TestCase
         $this->assertFalse($matcher->matches('<img src="/assets/Uploads/photo2.jpg">'));
     }
 
+    public function testShortcodeSrcIsNotAHardCodedLink(): void
+    {
+        $matcher = new HtmlLinkMatcher(12, 'Uploads/photo.jpg');
+
+        $this->assertFalse($matcher->matchesPath('[image src="/assets/Uploads/photo.jpg" id="12" width="5"]'));
+        $this->assertTrue($matcher->matchesPath('<img src="/assets/Uploads/photo.jpg">'));
+        $this->assertTrue($matcher->matchesPath('[file_link,id=12] <a href="/assets/Uploads/photo.jpg">x</a>'));
+    }
+
     public function testRootFilesNeedAssetsInThePath(): void
     {
         $matcher = new HtmlLinkMatcher(7, 'logo.png');
