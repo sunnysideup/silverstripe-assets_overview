@@ -16,6 +16,7 @@ use SilverStripe\Control\Director;
 use SilverStripe\Control\HTTPRequest;
 use SilverStripe\Control\HTTPResponse;
 use SilverStripe\Core\Convert;
+use SilverStripe\Core\Environment;
 use SilverStripe\Core\Injector\Injector;
 use SilverStripe\Forms\GridField\GridField;
 use SilverStripe\Forms\GridField\GridFieldButtonRow;
@@ -71,10 +72,11 @@ class AssetsOverviewAdmin extends ModelAdmin
     private static int $scan_batch_size = 25;
 
     /**
-     * Offer "read files" in the browser only up to this many unread files. Above it, the scan
-     * task (run overnight) is the way to do it.
+     * Files whose usage is looked up per click round. Every round reads each HTML field once,
+     * whatever the number of files, so bigger rounds are cheaper per file; keep it small enough
+     * for the web server's time limit.
      */
-    private static int $scan_in_browser_max = 500;
+    private static int $usage_batch_size = 100;
 
     private static string $url_segment = 'assets-browser';
 
@@ -115,6 +117,7 @@ class AssetsOverviewAdmin extends ModelAdmin
         'buildlist' => 'ADMIN',
         'scandisk' => 'ADMIN',
         'scanbatch' => 'ADMIN',
+        'usagebatch' => 'ADMIN',
     ];
 
     /**
@@ -140,6 +143,7 @@ class AssetsOverviewAdmin extends ModelAdmin
         'buildlist' => 'buildlist',
         'scandisk' => 'scandisk',
         'scanbatch' => 'scanbatch',
+        'usagebatch' => 'usagebatch',
     ];
 
     /**
@@ -427,6 +431,36 @@ class AssetsOverviewAdmin extends ModelAdmin
         FileIndexer::singleton()->updateNameAndDuplicateCounts();
 
         return $this->json(['ok' => true, 'done' => $done, 'remaining' => $done === 0 ? 0 : $todo->count()]);
+    }
+
+    /**
+     * Look up where the next few files are used. The browser calls this again and again, passing
+     * back `last` as `after`, so every file is done once and a file that can not be checked can not
+     * make it loop. Without `refresh` only files that have not been checked yet are done; with
+     * `refresh=1` every file is checked again.
+     */
+    public function usagebatch(HTTPRequest $request): HTTPResponse
+    {
+        if (! $this->postIsAllowed($request)) {
+            return $this->json(['ok' => false, 'message' => 'Please reload the page and try again (security token).'], 400);
+        }
+
+        Environment::increaseTimeLimitTo(120);
+        $after = max(0, (int) $request->postVar('after'));
+        $refresh = (bool) $request->postVar('refresh');
+        $todo = FileDetail::get()->filter(['InDatabase' => 1, 'FileID:GreaterThan' => $after]);
+        if (! $refresh) {
+            $todo = $todo->where('"' . FileDetail::config()->get('table_name') . '"."UsageChecked" IS NULL');
+        }
+
+        $ids = array_map('intval', $todo->sort('FileID')->limit(max(1, (int) $this->config()->get('usage_batch_size')))->column('FileID'));
+        $files = $ids === [] ? [] : File::get()->filter('ID', $ids)->toArray();
+        $files === [] || UsageFinder::singleton()->forFiles($files, $refresh);
+
+        $last = $ids === [] ? $after : max($ids);
+        $remaining = $ids === [] ? 0 : $todo->filter('FileID:GreaterThan', $last)->count();
+
+        return $this->json(['ok' => true, 'done' => count($files), 'last' => $last, 'remaining' => $remaining]);
     }
 
     protected function diskRowFromRequest(HTTPRequest $request, bool $post = false): ?FileDetail

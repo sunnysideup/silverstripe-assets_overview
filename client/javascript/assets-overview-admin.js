@@ -341,8 +341,15 @@
         const progress = document.querySelector('[data-ao-progress]');
         const label = button.dataset.aoBatchText || '';
         button.disabled = true;
+        let after = 0;
         for (;;) {
-            const result = await postJson(button.dataset.aoBatch, tokenData());
+            const data = tokenData();
+            if (button.dataset.aoBatch === 'usagebatch') {
+                // each round carries on after the last file of the one before
+                data.append('after', String(after));
+                data.append('refresh', button.dataset.aoRefresh ? '1' : '');
+            }
+            const result = await postJson(button.dataset.aoBatch, data);
             if (!result.ok) {
                 progress.textContent = result.message || 'Stopped.';
                 button.disabled = false;
@@ -353,7 +360,10 @@
                 button.disabled = false;
                 return;
             }
-            if (!result.remaining || result.done === 0) {
+            if (result.last !== undefined) {
+                after = result.last;
+            }
+            if (!result.remaining || (result.done === 0 && result.last === undefined)) {
                 progress.textContent = 'Done. Reload the page to see the new details.';
                 return;
             }

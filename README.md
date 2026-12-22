@@ -40,7 +40,7 @@ The list reads one throw-away table, `AssetsOverview_FileDetail`, with one row p
 
 ### Where is a file used?
 
-Looked up for the file when you open it (or by the task) and then kept (in `AssetsOverview_FileDetail`) until the file changes (`FileDetail.clear_usage_on_flush` can also drop it on every flush; it is off by default). It checks:
+Looked up for the file when you open it, by the "Find where they are used" button above the list (a hundred files at a time, `AssetsOverviewAdmin.usage_batch_size`), or by the task, and then kept (in `AssetsOverview_FileDetail`) until the file changes (`FileDetail.clear_usage_on_flush` can also drop it on every flush; it is off by default). It checks:
 
  * every has_one and many_many to a File or Image (draft and live tables),
  * every HTMLText / HTMLVarchar field: `[image id=..]` and `[file_link id=..]` shortcodes, and hard-coded `/assets/...` paths (including resized variants such as `photo__ScaleWidth100.jpg` and hashed paths).
@@ -67,11 +67,11 @@ Records that no longer exist (e.g. leftover join rows) are ignored. Blocks that 
 **Merging two sources:** `FileSource::mergeInto($keep)` moves every file of a source to another source and deletes the first. It only changes the source column (draft, live, versions and the file browser's cache), so no file becomes "modified"; the kept source takes the website and note of the deleted one when it has none. From the command line: `vendor/bin/sake tasks:assets-overview-merge-sources --from="Short name" --into="Long name"` is a dry run that says how many files would move; add `--apply` to do it.
 **Merge in the CMS:** open a source under **File sources**, go to the **Merge** tab, choose the source to merge into, tick "I understand that this can not be undone" (a red warning says how many files move and that the source is deleted), then use the red "Merge into the selected source" button (`FileSourceItemRequestExtension`). Nothing happens without the choice and the tick. It needs the same permission as deleting a source (administrators only), checked again when the button is used.
 
-**The "used" / "not used" filter only knows the files whose usage has been looked up.** A file is checked when you open its row, or by the overnight task; until then its "Used in" column says "not checked". There is no button to check many files from the browser (it is too much work for a web request): use the task. Files that are only used in blocks that no page owns are flagged (and can be filtered with "Only used in blocks not on any page").
+**The "used" / "not used" filter only knows the files whose usage has been looked up.** A file is checked when you open its row, with the **Find where they are used** button above the list, or by the overnight task; until then its "Used in" column says "not checked". The button (`usagebatch` endpoint, ADMIN and CSRF token) works in small rounds, one request each (`usage_batch_size` files, every HTML field is read once per round), and each round carries on after the last file of the one before, so a file that can not be checked can not make it loop. The browser shows how many files are left; reload when it says done. Once every file is checked, the button becomes **Check where files are used again** (all files, for after many page edits). Files that are only used in blocks that no page owns are flagged (and can be filtered with "Only used in blocks not on any page").
 
 ### Scanning (sites with thousands of files: run it overnight)
 
-The slow work (size, dimensions, image hash, colour, and where each file is used) is stored in `AssetsOverview_FileDetail`. On a small site the buttons above the list can add the rows and read the files from the browser. For thousands of files, run the task, ideally every night. It (1) adds / refreshes a row for every database file, (2) finds files on disk that are not in the database, (3) reads new and changed files, (4) with `--usage` looks up usage, and (5) recounts same-name, identical and look-alike files. It works in rounds of 200 files, can be stopped and started again, and prints progress.
+The slow work (size, dimensions, image hash, colour, and where each file is used) is stored in `AssetsOverview_FileDetail`. The buttons above the list (add the rows, read the files, find where files are used) do the same from the browser in small rounds, so the server's time limit is not hit, however many files there are (looking up usage for about 8,300 files takes about 8 minutes this way). The task does it unattended, ideally every night on a big site. It (1) adds / refreshes a row for every database file, (2) finds files on disk that are not in the database, (3) reads new and changed files, (4) with `--usage` looks up usage, and (5) recounts same-name, identical and look-alike files. It works in rounds of 200 files, can be stopped and started again, and prints progress.
 
 ```
 # nightly cron: scan new / changed files and look up usage for files not known to be used
@@ -88,7 +88,7 @@ vendor/bin/sake tasks:assets-overview-scan-files --skip-disk # do not walk the a
 
 The task empties the ORM cache after every round (`batch_size` files), so memory stays flat however many files there are (locally about 75 MB with `--refresh-usage` over 8,000 files; it used to climb past 500 MB). Each round prints the memory in use.
 
-Rough numbers (one local test): hashing a 4000 x 3000 JPEG took about 0.1 seconds and 40 MB of memory, and looking up usage for about 8,300 files took about 5 minutes. When more than 500 files are unscanned, the browser tells you to run the task instead of offering to scan from the browser. Sorting by size or colour, the "used" filter and look-alike matching are only complete once the files have been scanned and usage has been looked up. The disk walk reads the whole assets folder (about 46,000 files locally) and takes a few seconds.
+Rough numbers (one local test): hashing a 4000 x 3000 JPEG took about 0.1 seconds and 40 MB of memory, and looking up usage for about 8,300 files took about 5 minutes. Sorting by size or colour, the "used" filter and look-alike matching are only complete once the files have been scanned and usage has been looked up. The disk walk reads the whole assets folder (about 46,000 files locally) and takes a few seconds.
 
 ### Permissions
 
