@@ -33,11 +33,15 @@ class FileExtension extends Extension
     public function updateCMSFields(FieldList $fields): void
     {
         if ($this->owner->ID && Permission::check('ADMIN')) {
-            $fields->addFieldToTab(
-                'Root.Main',
-                DropdownField::create('SourceID', 'Source', FileSource::get()->map('ID', 'Title'))
-                    ->setEmptyString('(not set)')
-            );
+            $field = DropdownField::create('SourceID', 'Source', FileSource::get()->map('ID', 'Title'))
+                ->setEmptyString('(not set)');
+
+            // File::getCMSFields() is a flat list, but subclasses and other extensions may use tabs
+            if ($fields->hasTabSet()) {
+                $fields->addFieldToTab('Root.Main', $field);
+            } else {
+                $fields->push($field);
+            }
         }
     }
 
