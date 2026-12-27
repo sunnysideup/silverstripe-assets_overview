@@ -7,6 +7,7 @@ namespace Sunnysideup\AssetsOverview\Model;
 use Override;
 use SilverStripe\Assets\File;
 use SilverStripe\Assets\Image;
+use SilverStripe\Assets\Storage\AssetStore;
 use SilverStripe\Core\ClassInfo;
 use SilverStripe\Core\Convert;
 use SilverStripe\Core\Flushable;
@@ -226,6 +227,8 @@ class FileDetail extends DataObject implements Flushable
             'leftovercopy' => $issue('Errors', 'Resized copy left behind', $col('CopyState') . " = '" . FileIndexer::COPY_LEFTOVER . "'"),
             'liveonly' => $issue('Status', 'Live site only', $col('Status') . " = '" . FileIndexer::STATUS_LIVE_ONLY . "'"),
             'unpublished' => $issue('Status', 'Not published', $col('Status') . " IN ('draft', 'modified')"),
+            // only a file in the database can be given a source
+            'nosource' => $issue('Status', 'No Source', $col('FileID') . ' > 0 AND ' . $col('HasSource') . ' = 0'),
             'unused' => $issue('Usage', 'Not used', $col('UsageState') . " = 'unused' AND " . $col('OnlyInOrphans') . ' = 0'),
             'orphaned' => $issue('Usage', 'Only in blocks on no page', $col('OnlyInOrphans') . ' = 1'),
             'pathlink' => $issue('Usage', 'Hard-coded link', $col('HasPathLink') . ' = 1'),
@@ -335,10 +338,34 @@ class FileDetail extends DataObject implements Flushable
     {
         $title = $this->Title ?: $this->Name;
 
+        $lock = $this->isNotPublic()
+            ? '<span class="font-icon-lock ao-lock" title="Not public" aria-hidden="true"></span><span class="ao-sr">Not public: </span>'
+            : '';
+
         return $this->html(
-            '<strong class="ao-name">' . Convert::raw2xml($title) . '</strong>'
+            '<strong class="ao-name">' . $lock . Convert::raw2xml($title) . '</strong>'
             . '<small class="ao-path">' . Convert::raw2xml($this->Path ?: $this->DiskPath) . '</small>'
         );
+    }
+
+    /**
+     * A visitor who is not logged in can not open it: a draft, or a file only some people may see.
+     * When there is a published version, that is the one that counts.
+     */
+    public function isNotPublic(): bool
+    {
+        if (! $this->OnDisk) {
+            return false;
+        }
+
+        if (! $this->FileID) {
+            return str_starts_with((string) $this->DiskPath, '.protected/');
+        }
+
+        $id = (int) $this->FileID;
+        $file = Versioned::get_by_stage(File::class, Versioned::LIVE)->byID($id) ?? File::get()->byID($id);
+
+        return $file instanceof File && $file->getVisibility() === AssetStore::VISIBILITY_PROTECTED;
     }
 
     public function getFlagsCell(): DBField

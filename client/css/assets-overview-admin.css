@@ -1,11 +1,13 @@
 /* File Review (admin/files-review). No build step: plain CSS. */
 
-/* the bar above the list */
-/* same left and right padding as the CMS button row above the list (toolbar--content), so the text lines up with the buttons */
-.ao-bar { display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem; align-items: center; margin: 0.25rem 0 0.75rem; padding: 0 calc(3.077rem * 0.5); }
-.ao-bar:empty { display: none; }
-.ao-bar__scan { display: flex; flex-wrap: wrap; gap: 0.5rem 0.75rem; align-items: center; }
-.ao-bar__progress { font-weight: 600; }
+/* our buttons, next to "Export to CSV" */
+.ao-bar { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-left: 0.5rem; }
+
+/* messages of "Update file details", below the buttons; takes no room when there are none */
+/* same left and right padding as the CMS button row, so the text lines up with the buttons */
+.ao-status { display: flex; flex-wrap: wrap; gap: 0 1.5rem; padding: 0 calc(3.077rem * 0.5); }
+.ao-status > span:not(:empty) { margin: 0.25rem 0 0.75rem; }
+.ao-status__progress { font-weight: 600; }
 
 /* the issue buttons below the list */
 .ao-issues { display: grid; gap: 0.5rem; margin: 0.75rem 0; padding: 0 calc(3.077rem * 0.5); }
@@ -25,6 +27,7 @@
 .ao-grid td img { max-width: 64px; max-height: 48px; object-fit: contain; display: block; }
 .ao-nothumb { font-size: 1.6rem; color: #99a; }
 .ao-name { display: block; }
+.ao-lock { position: relative; top: 1px; margin-right: 0.3rem; color: #667; }
 .ao-path { display: block; color: #667; font-size: 0.75em; overflow-wrap: anywhere; }
 .ao-size { display: block; }
 .ao-size--warn { color: #9a6700; font-weight: 600; }

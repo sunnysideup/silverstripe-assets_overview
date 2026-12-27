@@ -18,7 +18,8 @@ use Sunnysideup\AssetsOverview\Model\FileDetail;
  *
  *  - a first column with a button that expands the row (the details are loaded by the
  *    browser's JavaScript from the admin's detail endpoints)
- *  - a bar above the list with one "Update file details" button, which does all the work
+ *  - next to "Export to CSV", one "Update file details" button (its messages go on the line
+ *    below the buttons), which does all the work
  *    (every file in the list, files only on disk, reading files, usage), a few files at a time.
  *    The default admin also gets the buttons to move files that are not in the database
  */
@@ -63,7 +64,13 @@ class GridFieldFileExpander extends AbstractGridFieldComponent implements GridFi
     {
         $active = (string) $gridField->State->GridFieldFilterHeader->Columns->Issue('');
 
-        return ['before' => $this->bar(), 'after' => $this->issueButtons($active)];
+        $incomplete = $this->countIncomplete();
+
+        return [
+            'buttons-before-left' => $this->bar(),
+            'before' => $this->status($incomplete),
+            'after' => $this->issueButtons($active),
+        ];
     }
 
     /**
@@ -98,29 +105,45 @@ class GridFieldFileExpander extends AbstractGridFieldComponent implements GridFi
         return '<nav class="ao-issues" aria-label="Filter on an issue">' . $html . '</nav>';
     }
 
+    /**
+     * Files whose usage or content has not been worked out yet.
+     */
+    protected function countIncomplete(): int
+    {
+        $table = (string) FileDetail::config()->get('table_name');
+
+        return FileIndexer::singleton()->filesWithoutRow()->count() + FileDetail::get()
+            ->filter(['InDatabase' => 1, 'FileID:GreaterThan' => 0])
+            ->where('("' . $table . '"."UsageChecked" IS NULL OR ("' . $table . '"."OnDisk" = 1 AND "' . $table . '"."IsScanned" = 0))')
+            ->count();
+    }
+
+    /**
+     * The line below the buttons: what is still to do, and the progress of "Update file details".
+     */
+    protected function status(int $incomplete): string
+    {
+        $message = $incomplete > 0
+            ? '<span>' . $incomplete . ' files still need their details worked out, so some filters and counts are incomplete.</span>'
+            : '';
+
+        return '<div class="ao-status">' . $message . '<span class="ao-status__progress" data-ao-progress aria-live="polite"></span></div>';
+    }
+
     protected function bar(): string
     {
         $indexer = FileIndexer::singleton();
         $table = (string) FileDetail::config()->get('table_name');
-        $incomplete = $indexer->filesWithoutRow()->count() + FileDetail::get()
-            ->filter(['InDatabase' => 1, 'FileID:GreaterThan' => 0])
-            ->where('("' . $table . '"."UsageChecked" IS NULL OR ("' . $table . '"."OnDisk" = 1 AND "' . $table . '"."IsScanned" = 0))')
-            ->count();
         $unchecked = $indexer->filesWithoutRow()->count() + FileDetail::get()
             ->filter(['InDatabase' => 1, 'FileID:GreaterThan' => 0])
             ->where('"' . $table . '"."UsageChecked" IS NULL')
             ->count();
 
         // when every file has been checked, the button checks them all again (pages change)
-        $message = '<button type="button" class="btn btn-outline-secondary btn-sm" data-ao-update' . ($unchecked > 0 ? '' : ' data-ao-recheck="1"') . ' '
+        $button = '<button type="button" class="btn btn-outline-secondary" data-ao-update' . ($unchecked > 0 ? '' : ' data-ao-recheck="1"') . ' '
             . 'title="Finds new, changed and missing files, and where files are used. Keep this page open until it says it is done.">Update file details</button>';
-        if ($incomplete > 0) {
-            $message = '<span>' . $incomplete . ' files still need their details worked out, so some filters and counts are incomplete.</span> ' . $message;
-        }
-
         return '<div class="ao" data-ao-url="' . Convert::raw2att(rtrim($this->adminLink, '/')) . '" data-ao-token="' . Convert::raw2att(SecurityToken::inst()->getValue()) . '">'
-            . '<div class="ao-bar"><span class="ao-bar__scan">' . $message . '</span>' . $this->quarantineButtons()
-            . '<span class="ao-bar__progress" data-ao-progress aria-live="polite"></span></div></div>';
+            . '<div class="ao-bar">' . $button . $this->quarantineButtons() . '</div></div>';
     }
 
     protected function quarantineButtons(): string
@@ -129,7 +152,7 @@ class GridFieldFileExpander extends AbstractGridFieldComponent implements GridFi
             return '';
         }
 
-        return '<span class="ao-bar__scan"><button type="button" class="btn btn-outline-secondary btn-sm" data-ao-quarantine-plan>Move files not in the database</button>'
-            . '<button type="button" class="btn btn-outline-secondary btn-sm" data-ao-quarantine-list>Review moved files</button></span>';
+        return '<button type="button" class="btn btn-outline-secondary" data-ao-quarantine-plan>Move files not in the database</button>'
+            . '<button type="button" class="btn btn-outline-secondary" data-ao-quarantine-list>Review moved files</button>';
     }
 }

@@ -289,9 +289,10 @@ class AssetsOverviewAdmin extends ModelAdmin
                 'SourceCell' => 'Source.Title',
             ]))
             ->addComponent(GridFieldFilterHeader::create())
-            ->addComponent(GridFieldFileExpander::create($this->Link()))
             ->addComponent(GridFieldDataColumns::create()->setDisplayFields($columns))
             ->addComponent($export)
+            // after the export button, so its buttons sit to the right of it
+            ->addComponent(GridFieldFileExpander::create($this->Link()))
             ->addComponent(GridFieldPageCount::create('toolbar-header-right'))
             ->addComponent(GridFieldPaginator::create((int) $this->config()->get('page_size')));
     }
