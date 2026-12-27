@@ -205,6 +205,12 @@ class AssetsOverviewAdmin extends ModelAdmin
             $gridField->State->GridFieldFilterHeader->Columns->FileID = (string) $fileID;
         }
 
+        // the issue buttons below the list: "?Issue=unused"
+        $issue = $this->getRequest()->getVar('Issue');
+        if (is_string($issue) && isset(FileDetail::issues()[$issue])) {
+            $gridField->State->GridFieldFilterHeader->Columns->Issue = $issue;
+        }
+
         return $gridField;
     }
 
@@ -298,7 +304,8 @@ class AssetsOverviewAdmin extends ModelAdmin
     }
 
     /**
-     * The expanded part of a row for a file that is on disk but not in the database.
+     * The expanded part of a row for a file without a draft record: on disk but not in the
+     * database, or with a live record only.
      */
     public function diskdetail(HTTPRequest $request): HTTPResponse
     {
@@ -313,25 +320,59 @@ class AssetsOverviewAdmin extends ModelAdmin
 
         $isPublic = ! str_starts_with((string) $row->DiskPath, '.protected/');
         $isImage = $row->Category === 'image';
+        $indexer = FileIndexer::singleton();
+        $record = $row->InDatabase ? $indexer->liveRecordFor((string) $row->Path) : null;
+        $original = $row->CopyState ? (string) FileIndexer::originalOfCopy((string) $row->Path) : '';
+        $copies = ArrayList::create();
+        if (! $row->CopyState) {
+            foreach ($indexer->copiesOf((string) $row->Path) as $diskPath) {
+                $copies->push(ArrayData::create(['Path' => $diskPath]));
+            }
+        }
+
         $info = ArrayList::create();
         foreach ([
             'File name' => $row->Name,
             'Path' => $row->Path,
-            'Where on disk' => $row->DiskPath . ($isPublic ? '' : ' (protected)'),
+            'Where on disk' => $row->OnDisk ? $row->DiskPath . ($isPublic ? '' : ' (protected)') : 'Not on disk',
             'Type' => strtoupper((string) $row->Extension) . ' (' . $row->Category . ')',
             'Size' => File::format_size((int) $row->SizeBytes),
             'Width x height' => $row->Width ? $row->Width . ' x ' . $row->Height . ' pixels' : '',
+            'Resized copy of' => $original,
+            'Created' => $record ? $this->withAgo((string) $record['Created']) : '',
+            'File date on disk' => $this->fileDate(
+                $row->OnDisk ? $this->safeDiskPath((string) $row->DiskPath) : null,
+                (string) ($record['Created'] ?? '')
+            ),
+            'Last changed' => $record ? $this->withAgo((string) $record['LastEdited']) : '',
         ] as $label => $value) {
             if ((string) $value !== '') {
                 $info->push(ArrayData::create(['Label' => $label, 'Value' => $value]));
             }
         }
 
+        $identical = ArrayList::create();
+        if ($row->ContentHash) {
+            foreach (File::get()->filter('FileHash', (string) $row->ContentHash)->limit(20) as $file) {
+                $identical->push(ArrayData::create([
+                    'Path' => (string) $file->getFilename(),
+                    'BrowserLink' => Controller::join_links($this->Link(), '?FileID=' . (int) $file->ID),
+                    'IsMissing' => ! $file->exists(),
+                ]));
+            }
+        }
+
         return $this->html('DiskDetail', [
             'ID' => $row->ID,
+            'IsLiveOnly' => (bool) $row->InDatabase,
+            'IsOnDisk' => (bool) $row->OnDisk,
+            'IsLeftoverCopy' => $row->CopyState === FileIndexer::COPY_LEFTOVER,
+            'IsOnlyVersion' => $row->CopyState === FileIndexer::COPY_ONLY_VERSION,
+            'Copies' => $copies,
+            'Identical' => $identical,
             'Name' => $row->Name,
             'Info' => $info,
-            'PreviewURL' => $isPublic ? Controller::join_links(Director::baseURL(), ASSETS_DIR, implode('/', array_map('rawurlencode', explode('/', (string) $row->DiskPath)))) : '',
+            'PreviewURL' => $isPublic && $row->OnDisk ? Controller::join_links(Director::baseURL(), ASSETS_DIR, implode('/', array_map('rawurlencode', explode('/', (string) $row->DiskPath)))) : '',
             'PreviewKind' => $isImage ? 'image' : (strtolower((string) $row->Extension) === 'pdf' ? 'pdf' : 'other'),
             'DownloadLink' => $this->endpointLink('diskdownload') . '?ID=' . $row->ID,
             'SecurityID' => SecurityToken::inst()->getValue(),
@@ -350,8 +391,8 @@ class AssetsOverviewAdmin extends ModelAdmin
     }
 
     /**
-     * Put a file that is on disk into the database (and publish it), like the older
-     * overview of this module does.
+     * Put a file that is on disk into the database, as a draft unless
+     * AddAndRemoveFromDb.publish_added_files is set.
      */
     public function addtodatabase(HTTPRequest $request): HTTPResponse
     {
@@ -369,16 +410,24 @@ class AssetsOverviewAdmin extends ModelAdmin
             return $this->json(['ok' => false, 'message' => 'This file is not on disk any more.'], 404);
         }
 
+        // the row may be out of date: never make a second record for a file
+        if ($row->CopyState) {
+            return $this->json(['ok' => false, 'message' => 'A resized copy can not be added to the database.'], 400);
+        }
+
+        if ($row->InDatabase || FileIndexer::singleton()->isRecorded((string) $row->Path)) {
+            return $this->json(['ok' => false, 'message' => 'This file is already in the database. Use Update file details.'], 400);
+        }
+
         // the older overview prints progress messages: keep them out of our JSON
         ob_start();
         try {
-            Injector::inst()->createWithArgs(AddAndRemoveFromDb::class, [false])
+            $file = Injector::inst()->createWithArgs(AddAndRemoveFromDb::class, [false])
                 ->addFileToDb(['AbsolutePath' => $absolute, 'Path' => (string) $row->Path]);
         } finally {
             ob_end_clean();
         }
 
-        $file = File::get()->filter('FileFilename', (string) $row->Path)->first();
         if (! $file instanceof File) {
             return $this->json(['ok' => false, 'message' => 'Could not add this file to the database.'], 400);
         }
@@ -387,7 +436,7 @@ class AssetsOverviewAdmin extends ModelAdmin
         FileIndexer::singleton()->syncFile($file);
         $row->delete();
 
-        return $this->json(['ok' => true, 'message' => 'Added to the database and published.', 'removeDetail' => $rowID, 'fileID' => (int) $file->ID]);
+        return $this->json(['ok' => true, 'message' => $file->isPublished() ? 'Added to the database and published.' : 'Added to the database as a draft.', 'removeDetail' => $rowID, 'fileID' => (int) $file->ID]);
     }
 
     /**
@@ -512,7 +561,7 @@ class AssetsOverviewAdmin extends ModelAdmin
         $id = (int) ($post ? $request->postVar('ID') : $request->getVar('ID'));
         $row = $id > 0 ? FileDetail::get()->byID($id) : null;
 
-        return $row instanceof FileDetail && ! $row->InDatabase ? $row : null;
+        return $row instanceof FileDetail && ! $row->FileID ? $row : null;
     }
 
     /**
@@ -928,6 +977,11 @@ class AssetsOverviewAdmin extends ModelAdmin
             'Size' => $file->exists() ? File::format_size((int) $file->getAbsoluteSize()) : 'missing from disk',
             'Width x height' => $detail instanceof FileDetail && $detail->Width ? $detail->Width . ' x ' . $detail->Height . ' pixels' : '',
             'Status' => $this->statusBadge($file),
+            'Created' => $this->withAgo((string) $file->Created),
+            'File date on disk' => $this->fileDate(
+                FileIndexer::singleton()->absolutePathOf((string) $file->getFilename(), (string) $file->getHash()),
+                (string) $file->Created
+            ),
             'Last changed' => $this->withAgo((string) $file->LastEdited),
             'Scanned' => $detail instanceof FileDetail && $detail->Scanned ? $this->withAgo((string) $detail->Scanned) : 'Not scanned yet',
         ];
@@ -939,6 +993,20 @@ class AssetsOverviewAdmin extends ModelAdmin
         }
 
         return $list;
+    }
+
+    /**
+     * When the file on disk was last written, or an empty string when that is (within a minute) the
+     * same as the date the record was created.
+     */
+    protected function fileDate(?string $absolute, string $created = ''): string
+    {
+        $time = $absolute === null ? false : @filemtime($absolute);
+        if ($time === false || ($created !== '' && abs($time - (int) strtotime($created)) <= 60)) {
+            return '';
+        }
+
+        return $this->withAgo(date('Y-m-d H:i:s', $time));
     }
 
     /**

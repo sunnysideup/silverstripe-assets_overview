@@ -92,6 +92,7 @@ class ScanFilesTask extends BuildTask
         if (! $input->getOption('skip-disk')) {
             $output->writeln('2. Files on disk that are not in the database...');
             $disk = $indexer->syncDisk();
+            $output->writeln(sprintf('   %d files only have a live record, %d resized copies are left behind', $disk['liveOnly'], $disk['copies']));
             $output->writeln(sprintf('   %d found (%d new, %d no longer there), %d ignored because they are old versions (%s)', $disk['found'], $disk['added'], $disk['removed'], $disk['skippedOldVersions'], $elapsed()));
         }
 

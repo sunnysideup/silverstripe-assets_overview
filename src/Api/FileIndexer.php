@@ -7,6 +7,7 @@ namespace Sunnysideup\AssetsOverview\Api;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use SilverStripe\Assets\File;
+use SilverStripe\Assets\FilenameParsing\NaturalFileIDHelper;
 use SilverStripe\Assets\Folder;
 use SilverStripe\Core\ClassInfo;
 use SilverStripe\Core\Config\Config;
@@ -22,6 +23,7 @@ use Sunnysideup\ResizeAllImages\Api\FileHasher;
  * Keeps FileDetail (one row for every file) in step with reality:
  *
  *  - database files: name, title, path, status, source, on disk or not (cheap, no file reading)
+ *  - files that only have a live record (removed from draft, but still on the live site)
  *  - disk files that are not in the database (and not just an old version or a resized copy)
  *  - counts of same-name, identical and look-alike files
  *
@@ -37,6 +39,21 @@ class FileIndexer
      * which a filter can not pick).
      */
     public const TOP_LEVEL_FOLDER = '/';
+
+    /**
+     * Status of a file that has a live record but no draft record.
+     */
+    public const STATUS_LIVE_ONLY = 'liveonly';
+
+    /**
+     * A resized copy whose original has no record.
+     */
+    public const COPY_LEFTOVER = 'leftover';
+
+    /**
+     * A resized copy whose original has a record but is not on disk: maybe the only version left.
+     */
+    public const COPY_ONLY_VERSION = 'onlycopy';
 
     private static int $warn_size_bytes = 500000;
 
@@ -77,6 +94,49 @@ class FileIndexer
     protected static ?array $popcount = null;
 
     protected int $hashesFixed = 0;
+
+    /**
+     * A path as it is compared: no leading or trailing slash, and no double slashes.
+     */
+    public static function normalisePath(string $path): string
+    {
+        return trim((string) preg_replace('#/{2,}#', '/', $path), '/');
+    }
+
+    /**
+     * The path the database would know a file by, from its path on disk (both from the assets folder).
+     */
+    public static function pathFromDiskPath(string $diskPath): string
+    {
+        if (! str_starts_with($diskPath, '.protected/')) {
+            return $diskPath;
+        }
+
+        // protected files live in .protected/<folder>/<10 character hash>/<name>; the folder is optional
+        return (string) preg_replace('#(^|/)[0-9a-f]{10}/([^/]+)$#', '$1$2', substr($diskPath, strlen('.protected/')));
+    }
+
+    /**
+     * The file a resized copy was made from (both paths from the assets folder), or null when the path
+     * is not that of a resized copy.
+     */
+    public static function originalOfCopy(string $path): ?string
+    {
+        $parsed = (new NaturalFileIDHelper())->parseFileID($path);
+
+        return $parsed && $parsed->getVariant() !== '' ? $parsed->getFilename() : null;
+    }
+
+    /**
+     * A resized copy is often also saved as webp: "photo__Fit.png.webp" then belongs to "photo.png"
+     * when there is no "photo.png.webp".
+     *
+     * @return string[] the files a copy can belong to, the most likely first
+     */
+    public static function possibleOriginals(string $original): array
+    {
+        return array_values(array_unique([$original, (string) preg_replace('#(?<=\.[a-z0-9]{3}|\.jpeg)\.webp$#i', '', $original)]));
+    }
 
     protected function table(): string
     {
@@ -224,87 +284,266 @@ class FileIndexer
     }
 
     /**
-     * Rows for files that are on disk but not in the database; and removes rows for things
-     * that are gone from disk or have since been added to the database.
+     * Rows for files that have no draft record: files that are on disk but not in the database,
+     * files that only have a live record, and resized copies that are left behind. Also removes rows
+     * for things that are gone or have since been added to the database.
      *
-     * @return array{found: int, added: int, removed: int, skippedOldVersions: int}
+     * @return array{found: int, liveOnly: int, copies: int, added: int, removed: int, skippedOldVersions: int}
      */
     public function syncDisk(): array
     {
-        $known = [];
-        foreach ($this->databaseFiles()->column('FileFilename') as $path) {
-            if (is_string($path) && trim($path, '/') !== '') {
-                $known[trim($path, '/')] = true;
+        $draft = [];
+        $draftIDs = [];
+        foreach ($this->records('File') as $record) {
+            $draftIDs[(int) $record['ID']] = true;
+            foreach ($this->pathsOfRecord($record) as $path) {
+                $draft[$path] = true;
+            }
+        }
+
+        $live = [];
+        $liveOnly = [];
+        foreach ($this->records('File_Live') as $record) {
+            $paths = $this->pathsOfRecord($record);
+            foreach ($paths as $path) {
+                $live[$path] = $paths[0];
+            }
+
+            // a file that is in draft under another path is listed by its draft record
+            if (! isset($draftIDs[(int) $record['ID']]) && ! isset($draft[$paths[0]])) {
+                $liveOnly[$paths[0]] = ['record' => $record, 'diskPath' => null];
             }
         }
 
         $oldVersions = [];
         if ($this->config()->get('ignore_files_in_version_history')) {
             foreach (DB::query('SELECT DISTINCT "FileFilename" FROM "File_Versions" WHERE "FileFilename" IS NOT NULL AND "FileFilename" <> \'\'') as $row) {
-                $oldVersions[trim((string) $row['FileFilename'], '/')] = true;
+                $oldVersions[static::normalisePath((string) $row['FileFilename'])] = true;
             }
         }
 
+        $files = iterator_to_array($this->walkDisk());
         $strays = [];
+        $copies = [];
         $skipped = 0;
-        foreach ($this->walkDisk() as $path => $diskPath) {
-            if (isset($known[$path])) {
+        foreach ($files as $path => $diskPath) {
+            $path = (string) $path;
+            if (isset($draft[$path])) {
                 continue;
             }
 
-            if (isset($oldVersions[$path])) {
+            if (isset($live[$path])) {
+                if (isset($liveOnly[$live[$path]])) {
+                    $liveOnly[$live[$path]]['diskPath'] = $diskPath;
+                }
+            } elseif (($original = static::originalOfCopy($path)) !== null) {
+                $state = $this->copyState($original, $draft + $live, $files);
+                if ($state !== null) {
+                    $copies[$path] = ['record' => null, 'diskPath' => $diskPath, 'copyState' => $state];
+                }
+            } elseif (isset($oldVersions[$path])) {
                 ++$skipped;
-
-                continue;
+            } else {
+                $strays[$path] = ['record' => null, 'diskPath' => $diskPath];
             }
-
-            $strays[$path] = $diskPath;
         }
 
         $existing = [];
-        foreach (FileDetail::get()->filter('InDatabase', 0) as $row) {
+        foreach (FileDetail::get()->filter('FileID', 0) as $row) {
             $existing[(string) $row->Path] = $row;
         }
 
+        $wanted = $liveOnly + $strays + $copies;
         $added = 0;
-        foreach ($strays as $path => $diskPath) {
+        foreach ($wanted as $path => $item) {
             $row = $existing[$path] ?? FileDetail::create();
             $isNew = ! $row->isInDB();
-            $absolute = ASSETS_PATH . '/' . $diskPath;
-            $size = (int) @filesize($absolute);
-            $folder = dirname($path) !== '.' ? dirname($path) : static::TOP_LEVEL_FOLDER;
-            if (! $isNew && (int) $row->SizeBytes === $size && $row->DiskPath === $diskPath && $row->Folder === $folder) {
-                continue;
-            }
-
-            $extension = strtolower(pathinfo($path, PATHINFO_EXTENSION));
-            $row->FileID = 0;
-            $row->InDatabase = false;
-            $row->OnDisk = true;
-            $row->Name = basename($path);
-            $row->Path = $path;
-            $row->DiskPath = $diskPath;
-            $row->Folder = $folder;
-            $row->Extension = $extension;
-            $row->Category = $this->categoryFor($extension);
-            $row->SizeBytes = min($size, 2_147_483_647);
-            $row->Status = '';
-            $dimensions = $row->Category === 'image' && $size > 0 && $size < 100_000_000 ? @getimagesize($absolute) : false;
-            $row->Width = is_array($dimensions) ? (int) $dimensions[0] : 0;
-            $row->Height = is_array($dimensions) ? (int) $dimensions[1] : 0;
-            $row->write();
+            $this->writeRowWithoutDraftRecord($row, (string) $path, $item['diskPath'], $item['record'], $item['copyState'] ?? '');
             $isNew && ++$added;
         }
 
         $removed = 0;
         foreach ($existing as $path => $row) {
-            if (! isset($strays[$path])) {
+            if (! isset($wanted[$path])) {
                 $row->delete();
                 ++$removed;
             }
         }
 
-        return ['found' => count($strays), 'added' => $added, 'removed' => $removed, 'skippedOldVersions' => $skipped];
+        return ['found' => count($strays), 'liveOnly' => count($liveOnly), 'copies' => count($copies), 'added' => $added, 'removed' => $removed, 'skippedOldVersions' => $skipped];
+    }
+
+    /**
+     * Resized copies on disk (public and protected) of a file that is not a resized copy itself.
+     *
+     * @return string[] paths on disk from the assets folder
+     */
+    public function copiesOf(string $path): array
+    {
+        $folder = dirname($path) === '.' ? '' : dirname($path) . '/';
+        $escape = static fn (string $text): string => addcslashes($text, '*?[]\\');
+        $name = $escape(explode('.', basename($path))[0]) . '__*';
+        $found = [];
+        foreach (['', '.protected/', '.protected/*/'] as $index => $prefix) {
+            // the last pattern is for the hash folder, which sits below the folder of the file
+            $pattern = $index === 2 ? '.protected/' . $escape($folder) . '*/' . $name : $prefix . $escape($folder) . $name;
+            foreach (glob(ASSETS_PATH . '/' . $pattern) ?: [] as $absolute) {
+                $diskPath = substr($absolute, strlen(ASSETS_PATH) + 1);
+                $original = static::originalOfCopy(static::pathFromDiskPath($diskPath));
+                if (
+                    is_file($absolute)
+                    && $original !== null
+                    && ($original === $path || (in_array($path, static::possibleOriginals($original), true) && ! $this->isRecorded($original)))
+                ) {
+                    $found[$diskPath] = $diskPath;
+                }
+            }
+        }
+
+        return array_values($found);
+    }
+
+    /**
+     * The live record of a file that only has a live record.
+     */
+    public function liveRecordFor(string $path): ?array
+    {
+        foreach ($this->records('File_Live') as $record) {
+            if (in_array($path, $this->pathsOfRecord($record), true)) {
+                return $record;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Where the file of a record is on disk (absolute path), or null when it is not there.
+     */
+    public function absolutePathOf(string $filename, string $hash): ?string
+    {
+        $paths = $this->pathsOfRecord(['FileFilename' => $filename, 'FileHash' => $hash]);
+        foreach (['', '.protected/'] as $prefix) {
+            foreach ($paths as $path) {
+                if (is_file(ASSETS_PATH . '/' . $prefix . $path)) {
+                    return ASSETS_PATH . '/' . $prefix . $path;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Is there a draft or live record for this path?
+     */
+    public function isRecorded(string $path): bool
+    {
+        $path = static::normalisePath($path);
+        foreach (['File', 'File_Live'] as $table) {
+            foreach ($this->records($table) as $record) {
+                if (in_array($path, $this->pathsOfRecord($record), true)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * What to say about a resized copy without a record, or null when its original is fine.
+     *
+     * @param array<string, mixed> $recorded paths with a draft or live record
+     * @param array<string, string> $files files on disk, path => path on disk
+     */
+    protected function copyState(string $original, array $recorded, array $files): ?string
+    {
+        $state = static::COPY_LEFTOVER;
+        foreach (static::possibleOriginals($original) as $path) {
+            if (! isset($recorded[$path])) {
+                continue;
+            }
+
+            if (isset($files[$path])) {
+                return null;
+            }
+
+            $state = static::COPY_ONLY_VERSION;
+        }
+
+        return $state;
+    }
+
+    /**
+     * The row for a file without a draft record.
+     *
+     * @param ?string $diskPath null when the file is not on disk
+     * @param ?array $record the live record, when there is one
+     */
+    protected function writeRowWithoutDraftRecord(FileDetail $row, string $path, ?string $diskPath, ?array $record, string $copyState = ''): void
+    {
+        $absolute = $diskPath === null ? null : ASSETS_PATH . '/' . $diskPath;
+        $size = $absolute === null ? 0 : min((int) @filesize($absolute), 2_147_483_647);
+        $folder = dirname($path) !== '.' ? dirname($path) : static::TOP_LEVEL_FOLDER;
+        // identical copies are found by content hash; very large files are not read
+        $hashable = $copyState === '' && $absolute !== null && $size <= (int) Config::inst()->get(FileScanner::class, 'max_bytes_to_hash');
+        if (
+            $row->isInDB()
+            && (int) $row->SizeBytes === $size
+            && (string) $row->DiskPath === (string) $diskPath
+            && $row->Folder === $folder
+            && (bool) $row->InDatabase === ($record !== null)
+            && (string) $row->CopyState === $copyState
+            && (! $hashable || $row->ContentHash)
+        ) {
+            return;
+        }
+
+        $extension = strtolower(pathinfo($path, PATHINFO_EXTENSION));
+        $row->FileID = 0;
+        $row->CopyState = $copyState;
+        $row->InDatabase = $record !== null;
+        $row->OnDisk = $absolute !== null;
+        $row->Name = basename($path);
+        $row->Title = (string) ($record['Title'] ?? '');
+        $row->Path = $path;
+        $row->DiskPath = $diskPath;
+        $row->Folder = $folder;
+        $row->Extension = $extension;
+        $row->Category = $this->categoryFor($extension);
+        $row->SizeBytes = $size;
+        $row->ContentHash = $hashable ? (string) @sha1_file($absolute) : null;
+        $row->Status = $record !== null ? static::STATUS_LIVE_ONLY : '';
+        $dimensions = $row->Category === 'image' && $size > 0 && $size < 100_000_000 ? @getimagesize($absolute) : false;
+        $row->Width = is_array($dimensions) ? (int) $dimensions[0] : 0;
+        $row->Height = is_array($dimensions) ? (int) $dimensions[1] : 0;
+        $row->write();
+    }
+
+    /**
+     * @param string $table File or File_Live
+     * @return iterable<array> records of files (folders have no filename)
+     */
+    protected function records(string $table): iterable
+    {
+        return DB::query('SELECT "ID", "Title", "FileFilename", "FileHash", "Created", "LastEdited" FROM "' . $table . '" WHERE "FileFilename" IS NOT NULL AND "FileFilename" <> \'\'');
+    }
+
+    /**
+     * @return string[] the natural path first, then the path with the hash folder
+     */
+    protected function pathsOfRecord(array $record): array
+    {
+        $path = static::normalisePath((string) $record['FileFilename']);
+        $paths = [$path];
+        $hash = substr((string) $record['FileHash'], 0, 10);
+        if ($hash !== '') {
+            $folder = dirname($path) === '.' ? '' : dirname($path) . '/';
+            $paths[] = $folder . $hash . '/' . basename($path);
+        }
+
+        return $paths;
     }
 
     /**
@@ -326,12 +565,17 @@ class FileIndexer
         $table = $this->table();
         DB::query('UPDATE "' . $table . '" SET "SameNameCount" = 0, "HasSameName" = 0, "DuplicateCount" = 0, "HasDuplicate" = 0');
         DB::query(
-            'UPDATE "' . $table . '" d JOIN (SELECT "Name", COUNT(*) AS c FROM "' . $table . '" WHERE "Name" <> \'\' AND "InDatabase" = 1 GROUP BY "Name" HAVING c > 1) n ON n."Name" = d."Name" '
-            . 'SET d."SameNameCount" = n.c - 1, d."HasSameName" = 1 WHERE d."InDatabase" = 1'
+            'UPDATE "' . $table . '" d JOIN (SELECT "Name", COUNT(*) AS c FROM "' . $table . '" WHERE "Name" <> \'\' AND "FileID" > 0 GROUP BY "Name" HAVING c > 1) n ON n."Name" = d."Name" '
+            . 'SET d."SameNameCount" = n.c - 1, d."HasSameName" = 1 WHERE d."FileID" > 0'
         );
         DB::query(
-            'UPDATE "' . $table . '" d JOIN (SELECT "ContentHash", COUNT(*) AS c FROM "' . $table . '" WHERE "ContentHash" IS NOT NULL AND "ContentHash" <> \'\' AND "InDatabase" = 1 GROUP BY "ContentHash" HAVING c > 1) n ON n."ContentHash" = d."ContentHash" '
-            . 'SET d."DuplicateCount" = n.c - 1, d."HasDuplicate" = 1 WHERE d."InDatabase" = 1'
+            'UPDATE "' . $table . '" d JOIN (SELECT "ContentHash", COUNT(*) AS c FROM "' . $table . '" WHERE "ContentHash" IS NOT NULL AND "ContentHash" <> \'\' AND "FileID" > 0 GROUP BY "ContentHash" HAVING c > 1) n ON n."ContentHash" = d."ContentHash" '
+            . 'SET d."DuplicateCount" = n.c - 1, d."HasDuplicate" = 1 WHERE d."FileID" > 0'
+        );
+        // files without a draft record: how many files in the database have the same content
+        DB::query(
+            'UPDATE "' . $table . '" d JOIN (SELECT "FileHash", COUNT(*) AS c FROM "File" WHERE "FileHash" IS NOT NULL AND "FileHash" <> \'\' AND "FileFilename" IS NOT NULL GROUP BY "FileHash") n ON n."FileHash" = d."ContentHash" '
+            . 'SET d."DuplicateCount" = n.c, d."HasDuplicate" = 1 WHERE d."FileID" = 0'
         );
     }
 
@@ -401,8 +645,12 @@ class FileIndexer
      */
     public function walkDisk(): iterable
     {
+        // resized copies ("__Fit" etc.) are kept here: syncDisk() lists the ones that are left behind
         $skip = array_merge(
-            (array) Config::inst()->get(AllFilesInfo::class, 'not_real_file_substrings'),
+            array_filter(
+                (array) Config::inst()->get(AllFilesInfo::class, 'not_real_file_substrings'),
+                static fn ($substring): bool => ! str_starts_with((string) $substring, '__')
+            ),
             (array) $this->config()->get('extra_ignored_substrings')
         );
         $iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator(ASSETS_PATH, RecursiveDirectoryIterator::SKIP_DOTS));
@@ -412,11 +660,7 @@ class FileIndexer
             }
 
             $diskPath = ltrim(substr($item->getPathname(), strlen(ASSETS_PATH)), '/');
-            $path = $diskPath;
-            if (str_starts_with($diskPath, '.protected/')) {
-                // protected files live in .protected/<folder>/<10 character hash>/<name>
-                $path = (string) preg_replace('#/[0-9a-f]{10}/([^/]+)$#', '/$1', substr($diskPath, strlen('.protected/')));
-            }
+            $path = static::pathFromDiskPath($diskPath);
 
             if ($this->isRealFile($path, $skip)) {
                 yield $path => $diskPath;

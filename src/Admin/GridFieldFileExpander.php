@@ -60,7 +60,32 @@ class GridFieldFileExpander extends AbstractGridFieldComponent implements GridFi
 
     public function getHTMLFragments($gridField): array
     {
-        return ['before' => $this->bar()];
+        $active = (string) $gridField->State->GridFieldFilterHeader->Columns->Issue('');
+
+        return ['before' => $this->bar(), 'after' => $this->issueButtons($active)];
+    }
+
+    /**
+     * One button for each problem, with the number of files that have it. Each one opens the list
+     * filtered on that problem.
+     */
+    protected function issueButtons(string $active): string
+    {
+        $buttons = '';
+        foreach (FileDetail::issues() as $key => $issue) {
+            $count = FileDetail::get()->where($issue['where'])->count();
+            $label = Convert::raw2xml($issue['label']) . ' (' . $count . ')';
+            $buttons .= $count > 0 || $key === $active
+                ? '<a class="btn btn-sm ' . ($key === $active ? 'btn-primary" aria-current="true' : 'btn-outline-secondary') . '" href="'
+                    . Convert::raw2att($this->adminLink . '?Issue=' . $key) . '">' . $label . '</a>'
+                : '<span class="btn btn-sm btn-outline-secondary disabled">' . $label . '</span>';
+        }
+
+        if ($active !== '') {
+            $buttons .= '<a class="btn btn-sm btn-link" href="' . Convert::raw2att($this->adminLink) . '">Show all files</a>';
+        }
+
+        return '<nav class="ao-issues" aria-label="Filter on an issue">' . $buttons . '</nav>';
     }
 
     protected function bar(): string

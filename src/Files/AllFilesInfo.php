@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Sunnysideup\AssetsOverview\Files;
 
+use Sunnysideup\AssetsOverview\Api\FileIndexer;
 use SilverStripe\Model\List\ArrayList;
 use SilverStripe\Model\ArrayData;
 use FilesystemIterator;
@@ -540,7 +541,7 @@ class AllFilesInfo implements FileInfo
             $files = File::get()->exclude(['ClassName' => Folder::class]);
             foreach ($files as $file) {
                 $row = $file->toMap();
-                $location = trim((string) $file->getFilename(), '/');
+                $location = FileIndexer::normalisePath((string) $file->getFilename());
                 if ($location === '' || $location === '0') {
                     $location = $file->generateFilename();
                 }

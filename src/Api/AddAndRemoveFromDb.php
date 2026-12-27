@@ -18,6 +18,11 @@ class AddAndRemoveFromDb
     use Injectable;
     use Configurable;
 
+    /**
+     * Files added from disk are drafts (not public) unless this is set.
+     */
+    private static bool $publish_added_files = false;
+
     private static $publish_recursive = true;
 
     public function __construct(protected bool $dryRun = true)
@@ -87,6 +92,9 @@ class AddAndRemoveFromDb
         }
     }
 
+    /**
+     * @return ?File the new record, or null when it could not be added
+     */
     public function addFileToDb(array $oneFileInfoArray)
     {
         $absolutePath = $oneFileInfoArray['AbsolutePath'];
@@ -100,10 +108,15 @@ class AddAndRemoveFromDb
                 $newFile->write();
             } catch (Exception $e) {
                 DB::alteration_message('Could not write file ' . $pathFromAssetsFolder . ' because ' . $e->getMessage(), 'deleted');
-                return;
+                return null;
             }
         } else {
-            return;
+            return null;
+        }
+
+        $publish = (bool) $this->Config()->get('publish_added_files');
+        if (! $publish) {
+            $newFile->protectFile();
         }
 
         // If file is an image, generate thumbnails
@@ -112,10 +125,14 @@ class AddAndRemoveFromDb
             $admin->generateThumbnails($newFile, true);
         }
 
-        if ($this->Config()->publish_recursive) {
-            $newFile->publishRecursive();
+        if ($publish) {
+            if ($this->Config()->publish_recursive) {
+                $newFile->publishRecursive();
+            }
+
+            $newFile->publishSingle();
         }
 
-        $newFile->publishSingle();
+        return $newFile;
     }
 }

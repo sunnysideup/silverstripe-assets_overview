@@ -17,6 +17,7 @@ use SilverStripe\ORM\FieldType\DBField;
 use SilverStripe\Security\Permission;
 use SilverStripe\Versioned\Versioned;
 use Sunnysideup\AssetsOverview\Api\FileIndexer;
+use Sunnysideup\AssetsOverview\Filters\IssueFilter;
 use Sunnysideup\YesNoAnyFilter\FixBooleanSearchAsExtension;
 use Throwable;
 
@@ -38,6 +39,7 @@ use Throwable;
  * @property bool $InDatabase
  * @property bool $OnDisk
  * @property string $Status
+ * @property string $CopyState empty, or why a resized copy is listed (see FileIndexer)
  * @property bool $HasSource
  * @property bool $IsLarge
  * @property bool $IsScanned
@@ -85,6 +87,7 @@ class FileDetail extends DataObject implements Flushable
         'InDatabase' => 'Boolean(1)',
         'OnDisk' => 'Boolean(1)',
         'Status' => 'Varchar(20)',
+        'CopyState' => 'Varchar(10)',
         'HasSource' => 'Boolean',
         'IsLarge' => 'Boolean',
         'IsScanned' => 'Boolean',
@@ -149,6 +152,8 @@ class FileDetail extends DataObject implements Flushable
      */
     private static array $searchable_fields = [
         'Keyword' => ['title' => 'Keyword (in the file name or title)', 'filter' => 'PartialMatchFilter', 'field' => TextField::class, 'match_any' => ['Name', 'Title']],
+        // not a column: "match_any" lets the filter apply its own condition (see IssueFilter)
+        'Issue' => ['filter' => IssueFilter::class, 'title' => 'Issue (something to check)', 'field' => DropdownField::class, 'match_any' => ['CopyState']],
         'Category' => ['filter' => 'ExactMatchFilter', 'title' => 'Kind of file (image, document, etc.)'],
         'Extension' => ['filter' => 'ExactMatchFilter', 'title' => 'File type (extension, e.g. jpg or pdf)'],
         'Folder' => ['filter' => 'ExactMatchFilter', 'title' => 'Folder (number of files directly in it)'],
@@ -191,6 +196,41 @@ class FileDetail extends DataObject implements Flushable
         DB::query(
             'UPDATE "' . static::config()->get('table_name') . '" SET "UsageJSON" = NULL, "UsageChecked" = NULL, "UsageCount" = 0, "UsageState" = \'\', "OnlyInOrphans" = 0, "HasPathLink" = 0'
         );
+    }
+
+    /**
+     * The problems you can filter on (the buttons below the list): key => label and SQL condition.
+     * The conditions are fixed text and numbers from config.
+     *
+     * @return array<string, array{label: string, where: string}>
+     */
+    public static function issues(): array
+    {
+        $config = FileIndexer::singleton()->config();
+        $large = (int) $config->get('warn_size_bytes');
+        $veryLarge = (int) $config->get('bad_size_bytes');
+        $dimension = (int) $config->get('warn_dimension');
+        $table = '"' . static::config()->get('table_name') . '".';
+        $col = static fn (string $name): string => $table . '"' . $name . '"';
+        $issue = static fn (string $label, string $where): array => ['label' => $label, 'where' => $where];
+
+        return [
+            'notindb' => $issue('Not in the database', $col('InDatabase') . ' = 0 AND COALESCE(' . $col('CopyState') . ", '') = ''"),
+            'leftovercopy' => $issue('Resized copy left behind', $col('CopyState') . " = '" . FileIndexer::COPY_LEFTOVER . "'"),
+            'onlycopy' => $issue('Resized copy: original missing', $col('CopyState') . " = '" . FileIndexer::COPY_ONLY_VERSION . "'"),
+            'missing' => $issue('Missing from disk', $col('InDatabase') . ' = 1 AND ' . $col('OnDisk') . ' = 0'),
+            'liveonly' => $issue('Live site only', $col('Status') . " = '" . FileIndexer::STATUS_LIVE_ONLY . "'"),
+            'unpublished' => $issue('Not published', $col('Status') . " IN ('draft', 'modified')"),
+            'unused' => $issue('Not used', $col('UsageState') . " = 'unused' AND " . $col('OnlyInOrphans') . ' = 0'),
+            'orphaned' => $issue('Only in blocks on no page', $col('OnlyInOrphans') . ' = 1'),
+            'pathlink' => $issue('Hard-coded link', $col('HasPathLink') . ' = 1'),
+            'samename' => $issue('Same name', $col('HasSameName') . ' = 1'),
+            'identical' => $issue('Identical copy', $col('HasDuplicate') . ' = 1'),
+            'lookalike' => $issue('Looks the same', $col('HasLookalike') . ' = 1'),
+            'large' => $issue('Large file', $col('SizeBytes') . ' >= ' . $large . ' AND ' . $col('SizeBytes') . ' < ' . $veryLarge),
+            'verylarge' => $issue('Very large file', $col('SizeBytes') . ' >= ' . $veryLarge),
+            'bigimage' => $issue('Very large image', '(' . $col('Width') . ' >= ' . $dimension . ' OR ' . $col('Height') . ' >= ' . $dimension . ')'),
+        ];
     }
 
     public static function get_for_file(int $fileID): ?self
@@ -239,7 +279,7 @@ class FileDetail extends DataObject implements Flushable
         parent::onBeforeWrite();
         $indexer = FileIndexer::singleton();
         $this->HasSource = (int) $this->SourceID > 0;
-        $this->IsScanned = (bool) $this->ContentHash || (! $this->InDatabase && $this->SizeBytes > 0);
+        $this->IsScanned = (bool) $this->ContentHash || (! $this->FileID && $this->SizeBytes > 0);
         $this->IsLarge = (int) $this->SizeBytes >= (int) $indexer->config()->get('warn_size_bytes');
         // used only in blocks that are on no page is not in use
         $this->UsageState = $this->UsageChecked ? ((int) $this->UsageCount > 0 && ! $this->OnlyInOrphans ? 'used' : 'unused') : '';
@@ -292,7 +332,11 @@ class FileDetail extends DataObject implements Flushable
                 . '<span class="ao-sr">' . Convert::raw2xml($label) . '</span></span>';
         };
 
-        if (! $this->InDatabase) {
+        if ($this->CopyState === FileIndexer::COPY_LEFTOVER) {
+            $add('font-icon-picture', 'ao-icon--warn', 'Resized copy left behind: its original is not in the database');
+        } elseif ($this->CopyState === FileIndexer::COPY_ONLY_VERSION) {
+            $add('font-icon-picture', 'ao-icon--bad', 'Resized copy of a file that is missing from disk: keep it, it may be the only version left');
+        } elseif (! $this->InDatabase) {
             $add('font-icon-database', 'ao-icon--bad', 'On disk but not in the database');
         }
 
@@ -389,6 +433,10 @@ class FileDetail extends DataObject implements Flushable
         }
 
         return match ((string) $this->Status) {
+            FileIndexer::STATUS_LIVE_ONLY => ['removedfromdraft' => [
+                'text' => 'Live site only',
+                'title' => 'There is a live record but no draft record, so it does not show in Files',
+            ]],
             'draft' => ['addedtodraft' => [
                 'text' => _t(Versioned::class . '.FLAG_ADDEDTODRAFT_SHORT', 'Draft'),
                 'title' => _t(Versioned::class . '.FLAG_ADDEDTODRAFT_HELP', 'Item has not been published yet'),
@@ -433,7 +481,7 @@ class FileDetail extends DataObject implements Flushable
     public function getUsedExport(): string
     {
         return match (true) {
-            ! $this->InDatabase => '',
+            ! $this->FileID => '',
             ! $this->UsageState => 'not checked',
             (bool) $this->OnlyInOrphans => 'not in use (' . (int) $this->UsageCount . ' blocks on no page)',
             default => (string) (int) $this->UsageCount,
@@ -446,6 +494,7 @@ class FileDetail extends DataObject implements Flushable
             'published' => 'Published',
             'modified' => 'Published, unpublished changes',
             'draft' => 'Draft only',
+            FileIndexer::STATUS_LIVE_ONLY => 'Live site only (not in draft)',
             default => $this->InDatabase ? '' : 'Not in the database',
         };
     }
@@ -480,7 +529,8 @@ class FileDetail extends DataObject implements Flushable
 
     public function getUsedCell(): DBField
     {
-        if (! $this->InDatabase) {
+        // usage is only looked up for files with a draft record
+        if (! $this->FileID) {
             return $this->html('<span class="ao-muted">-</span>');
         }
 
@@ -514,10 +564,11 @@ class FileDetail extends DataObject implements Flushable
             }
         };
 
+        $replace('Issue', array_map(static fn (array $issue): string => $issue['label'], static::issues()));
         $replace('Extension', $this->distinctValues('Extension'));
         $replace('Category', $this->distinctValues('Category'));
         $replace('Folder', $this->foldersWithCounts());
-        $replace('Status', ['published' => 'Published', 'modified' => 'Modified (published, with unpublished changes)', 'draft' => 'Draft (not published yet)']);
+        $replace('Status', ['published' => 'Published', 'modified' => 'Modified (published, with unpublished changes)', 'draft' => 'Draft (not published yet)', FileIndexer::STATUS_LIVE_ONLY => 'Live site only (not in draft)']);
         $replace('SourceID', FileSource::get()->map('ID', 'Title')->toArray());
         $replace('UsageState', ['used' => 'Used', 'unused' => 'Not used']);
         foreach (['InDatabase', 'OnDisk', 'HasSource', 'HasSameName', 'HasDuplicate', 'HasLookalike', 'OnlyInOrphans', 'HasPathLink', 'IsLarge', 'IsScanned'] as $name) {
