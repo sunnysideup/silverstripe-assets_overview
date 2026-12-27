@@ -10,7 +10,7 @@ use SilverStripe\ORM\Filters\SearchFilter;
 use Sunnysideup\AssetsOverview\Model\FileDetail;
 
 /**
- * Filters the file browser on one of the problems in FileDetail::issues(). The value is only used to
+ * Filters File Review on one of the problems in FileDetail::issues(). The value is only used to
  * pick a condition, it never ends up in the SQL.
  */
 class IssueFilter extends SearchFilter

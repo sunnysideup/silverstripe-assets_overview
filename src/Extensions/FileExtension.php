@@ -62,7 +62,7 @@ class FileExtension extends Extension
     }
 
     /**
-     * Publishing and unpublishing change the status shown in the browser.
+     * Publishing and unpublishing change the status shown in File Review.
      */
     protected function onAfterPublish(): void
     {

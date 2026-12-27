@@ -19,7 +19,7 @@ use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 
 /**
- * Builds and refreshes the table behind the file browser (admin/assets-browser), one row for
+ * Builds and refreshes the table behind File Review (admin/files-review), one row for
  * every file. Made for a nightly cron job on sites with thousands of files. In order:
  *
  *  1. a row for every file in the database (name, path, status, source, on disk or not). A file that is
@@ -34,9 +34,9 @@ use Symfony\Component\Console\Input\InputOption;
  */
 class ScanFilesTask extends BuildTask
 {
-    protected string $title = 'Scan files for the file browser';
+    protected string $title = 'Scan files for File Review';
 
-    protected static string $description = 'Builds the table behind the file browser: every file in the database and on disk, with size, image hash, colour, same-name / identical / look-alike counts, and (with --usage) where each file is used. Only new and changed files are read.';
+    protected static string $description = 'Builds the table behind File Review: every file in the database and on disk, with size, image hash, colour, same-name / identical / look-alike counts, and (with --usage) where each file is used. Only new and changed files are read.';
 
     protected static string $commandName = 'assets-overview-scan-files';
 

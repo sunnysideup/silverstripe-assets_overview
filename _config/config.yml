@@ -33,11 +33,12 @@ Sunnysideup\SiteWideSearch\Api\SearchApi:
     - Sunnysideup\AssetsOverview\Model\FileDetail
     - Sunnysideup\AssetsOverview\Model\FileSource
 
-# File browser (admin/assets-browser). Everything here can be overridden in the project.
+# File Review (admin/files-review). Everything here can be overridden in the project.
 Sunnysideup\AssetsOverview\Api\FileIndexer:
   # a file at or over this size gets a warning / a strong warning (bytes)
   warn_size_bytes: 500000
   bad_size_bytes: 2000000
+  huge_size_bytes: 10000000
   # an image with a longer side than this gets a warning (pixels)
   warn_dimension: 3000
   # images up to this many bits apart (of 64) look the same. 0 = identical

@@ -59,6 +59,8 @@ class FileIndexer
 
     private static int $bad_size_bytes = 2000000;
 
+    private static int $huge_size_bytes = 10000000;
+
     /**
      * Images with a longer side than this (pixels) get a warning.
      */
@@ -89,6 +91,8 @@ class FileIndexer
     private static array $extra_ignored_substrings = [
         '/_tinymce/',
         '/web.config',
+        // CSS and JavaScript the framework builds: made again when missing
+        '/_combinedfiles/',
     ];
 
     protected static ?array $popcount = null;
@@ -452,6 +456,43 @@ class FileIndexer
     }
 
     /**
+     * Every path (with and without the hash folder) that a draft or live record points at.
+     *
+     * @return array<string, true>
+     */
+    public function recordedPaths(): array
+    {
+        $paths = [];
+        foreach (['File', 'File_Live'] as $table) {
+            foreach ($this->records($table) as $record) {
+                $paths += array_fill_keys($this->pathsOfRecord($record), true);
+            }
+        }
+
+        return $paths;
+    }
+
+    /**
+     * Content hashes of records whose own file is not on disk.
+     *
+     * @return array<string, true>
+     */
+    public function missingRecordHashes(): array
+    {
+        $hashes = [];
+        foreach (['File', 'File_Live'] as $table) {
+            foreach ($this->records($table) as $record) {
+                $hash = (string) $record['FileHash'];
+                if ($hash !== '' && $this->absolutePathOf((string) $record['FileFilename'], $hash) === null) {
+                    $hashes[$hash] = true;
+                }
+            }
+        }
+
+        return $hashes;
+    }
+
+    /**
      * What to say about a resized copy without a record, or null when its original is fine.
      *
      * @param array<string, mixed> $recorded paths with a draft or live record
@@ -660,6 +701,11 @@ class FileIndexer
             }
 
             $diskPath = ltrim(substr($item->getPathname(), strlen(ASSETS_PATH)), '/');
+            // files that have been moved out of the way are not listed again
+            if (Quarantine::isQuarantinePath($diskPath)) {
+                continue;
+            }
+
             $path = static::pathFromDiskPath($diskPath);
 
             if ($this->isRealFile($path, $skip)) {

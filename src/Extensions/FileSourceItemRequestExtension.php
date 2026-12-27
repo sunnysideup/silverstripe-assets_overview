@@ -18,7 +18,7 @@ use Sunnysideup\AssetsOverview\Model\FileSource;
 
 /**
  * Adds a "Merge into another source" button to the edit form of a file source (Sources tab of the
- * file browser). The source to merge into and the confirmation tick box are fields on the form, see
+ * File Review). The source to merge into and the confirmation tick box are fields on the form, see
  * FileSource::getCMSFields(). The merge itself is FileSource::mergeInto().
  *
  * @property GridFieldDetailForm_ItemRequest|FileSourceItemRequestExtension $owner

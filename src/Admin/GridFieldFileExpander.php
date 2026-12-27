@@ -14,12 +14,13 @@ use Sunnysideup\AssetsOverview\Api\FileIndexer;
 use Sunnysideup\AssetsOverview\Model\FileDetail;
 
 /**
- * Two small things for the file browser GridField:
+ * Two small things for the File Review GridField:
  *
  *  - a first column with a button that expands the row (the details are loaded by the
  *    browser's JavaScript from the admin's detail endpoints)
  *  - a bar above the list with one "Update file details" button, which does all the work
- *    (every file in the list, files only on disk, reading files, usage), a few files at a time
+ *    (every file in the list, files only on disk, reading files, usage), a few files at a time.
+ *    The default admin also gets the buttons to move files that are not in the database
  */
 class GridFieldFileExpander extends AbstractGridFieldComponent implements GridField_ColumnProvider, GridField_HTMLProvider
 {
@@ -66,26 +67,35 @@ class GridFieldFileExpander extends AbstractGridFieldComponent implements GridFi
     }
 
     /**
-     * One button for each problem, with the number of files that have it. Each one opens the list
-     * filtered on that problem.
+     * One button for each problem, with the number of files that have it, in a row per group. Each
+     * one opens the list filtered on that problem.
      */
     protected function issueButtons(string $active): string
     {
-        $buttons = '';
+        $rows = [];
         foreach (FileDetail::issues() as $key => $issue) {
             $count = FileDetail::get()->where($issue['where'])->count();
             $label = Convert::raw2xml($issue['label']) . ' (' . $count . ')';
-            $buttons .= $count > 0 || $key === $active
-                ? '<a class="btn btn-sm ' . ($key === $active ? 'btn-primary" aria-current="true' : 'btn-outline-secondary') . '" href="'
+            $title = isset($issue['hint']) ? ' title="' . Convert::raw2att($issue['hint']) . '"' : '';
+            $rows[$issue['group']] ??= '';
+            $rows[$issue['group']] .= $count > 0 || $key === $active
+                ? '<a' . $title . ' class="btn btn-sm ' . ($key === $active ? 'btn-primary" aria-current="true' : 'btn-outline-secondary') . '" href="'
                     . Convert::raw2att($this->adminLink . '?Issue=' . $key) . '">' . $label . '</a>'
-                : '<span class="btn btn-sm btn-outline-secondary disabled">' . $label . '</span>';
+                : '<span' . $title . ' class="btn btn-sm btn-outline-secondary disabled">' . $label . '</span>';
+        }
+
+        $html = '';
+        foreach ($rows as $group => $buttons) {
+            $group = Convert::raw2xml($group);
+            $html .= '<div class="ao-issues__row" role="group" aria-label="' . $group . '">'
+                . '<span class="ao-issues__label" aria-hidden="true">' . $group . '</span>' . $buttons . '</div>';
         }
 
         if ($active !== '') {
-            $buttons .= '<a class="btn btn-sm btn-link" href="' . Convert::raw2att($this->adminLink) . '">Show all files</a>';
+            $html .= '<div class="ao-issues__row"><a class="btn btn-sm btn-link" href="' . Convert::raw2att($this->adminLink) . '">Show all files</a></div>';
         }
 
-        return '<nav class="ao-issues" aria-label="Filter on an issue">' . $buttons . '</nav>';
+        return '<nav class="ao-issues" aria-label="Filter on an issue">' . $html . '</nav>';
     }
 
     protected function bar(): string
@@ -109,6 +119,17 @@ class GridFieldFileExpander extends AbstractGridFieldComponent implements GridFi
         }
 
         return '<div class="ao" data-ao-url="' . Convert::raw2att(rtrim($this->adminLink, '/')) . '" data-ao-token="' . Convert::raw2att(SecurityToken::inst()->getValue()) . '">'
-            . '<div class="ao-bar"><span class="ao-bar__scan">' . $message . '</span><span class="ao-bar__progress" data-ao-progress aria-live="polite"></span></div></div>';
+            . '<div class="ao-bar"><span class="ao-bar__scan">' . $message . '</span>' . $this->quarantineButtons()
+            . '<span class="ao-bar__progress" data-ao-progress aria-live="polite"></span></div></div>';
+    }
+
+    protected function quarantineButtons(): string
+    {
+        if (! AssetsOverviewAdmin::canQuarantine()) {
+            return '';
+        }
+
+        return '<span class="ao-bar__scan"><button type="button" class="btn btn-outline-secondary btn-sm" data-ao-quarantine-plan>Move files not in the database</button>'
+            . '<button type="button" class="btn btn-outline-secondary btn-sm" data-ao-quarantine-list>Review moved files</button></span>';
     }
 }

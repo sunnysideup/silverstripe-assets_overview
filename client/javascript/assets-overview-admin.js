@@ -1,5 +1,5 @@
 /**
- * File browser (admin/assets-browser).
+ * File Review (admin/files-review).
  *
  * Plain JavaScript, no build step. Everything is delegated from the document, so it keeps
  * working when the CMS swaps the GridField or the page content in (pjax / ajax paging).
@@ -35,7 +35,7 @@
      * @returns {string}
      */
     function actionUrl(action, params) {
-        const base = root() ? root().dataset.aoUrl : '/admin/assets-browser';
+        const base = root() ? root().dataset.aoUrl : '/admin/files-review';
         const query = new URLSearchParams(params || {}).toString();
         return base + '/' + action + (query ? '?' + query : '');
     }
@@ -101,6 +101,8 @@
         content.className = 'ao-dialog__content';
         dialog.append(close, content);
         dialog.addEventListener('close', () => {
+            // stop a video or sound that is still playing
+            content.textContent = '';
             if (reloadOnClose) {
                 reloadOnClose = false;
                 reloadList();
@@ -143,7 +145,7 @@
 
     /**
      * @param {string} url
-     * @param {string} kind image | pdf | other
+     * @param {string} kind image | pdf | video | audio | text
      * @param {string} name
      */
     function openPreview(url, kind, name) {
@@ -152,20 +154,23 @@
         const title = document.createElement('h3');
         title.textContent = name;
         wrap.appendChild(title);
-        if (kind === 'image') {
-            const img = document.createElement('img');
-            img.src = url;
-            img.alt = name;
-            wrap.appendChild(img);
-        } else if (kind === 'pdf') {
-            const frame = document.createElement('iframe');
-            frame.src = url;
-            frame.title = name;
-            wrap.appendChild(frame);
-        } else {
-            const note = document.createElement('p');
-            note.textContent = 'No preview for this type of file. Use download instead.';
+        const note = document.createElement('p');
+        note.textContent = 'This file can not be shown. Use download instead.';
+        const element = document.createElement(
+            { image: 'img', pdf: 'iframe', text: 'iframe', video: 'video', audio: 'audio' }[kind] || 'p'
+        );
+        if (element.tagName === 'P') {
             wrap.appendChild(note);
+        } else {
+            element.addEventListener('error', () => element.replaceWith(note));
+            element.src = url;
+            if (kind === 'image') {
+                element.alt = name;
+            } else {
+                element.title = name;
+                element.controls = true;
+            }
+            wrap.appendChild(element);
         }
         openDialog(wrap);
     }
@@ -339,7 +344,7 @@
             button.disabled = false;
             return;
         }
-        if (form.dataset.aoPost === 'mergefiles' || form.dataset.aoPost === 'movefile') {
+        if (['mergefiles', 'movefile', 'quarantinerestore', 'quarantinedelete'].includes(form.dataset.aoPost)) {
             reloadOnClose = true;
         } else if (result.id) {
             removeRowOfFile(result.id);
@@ -347,6 +352,76 @@
         form.querySelectorAll('input, button').forEach((element) => {
             element.disabled = true;
         });
+    }
+
+    /**
+     * Show the dry run: what would be moved and what stays.
+     */
+    async function showQuarantinePlan() {
+        openDialog(document.createTextNode('Looking through the files. This can take a while...'));
+        try {
+            const response = await fetch(actionUrl('quarantineplan'), {
+                method: 'POST',
+                body: tokenData(),
+                credentials: 'same-origin',
+                headers: { 'X-Requested-With': 'XMLHttpRequest' },
+            });
+            if (!response.ok) {
+                throw new Error('Request failed (' + response.status + ')');
+            }
+            openDialog(await response.text());
+        } catch (e) {
+            openDialog(document.createTextNode('Could not work out what to move. ' + e.message));
+        }
+    }
+
+    /**
+     * Move the files, a few per request.
+     *
+     * @param {HTMLFormElement} form the confirmed dry run
+     */
+    async function moveFiles(form) {
+        const message = form.querySelector('[data-ao-message]');
+        const failed = form.querySelector('[data-ao-failed]');
+        const button = form.querySelector('button[type="submit"]');
+        button.disabled = true;
+        message.textContent = 'Starting...';
+        let result = await postJson('quarantinestart', new FormData(form));
+        const batch = result.batch;
+        let moved = 0;
+        while (result.ok && batch) {
+            const data = tokenData();
+            data.append('Batch', batch);
+            result = await postJson('quarantinemove', data);
+            if (!result.ok) {
+                break;
+            }
+            reloadOnClose = true;
+            moved += result.moved;
+            result.failed.forEach((text) => {
+                const item = document.createElement('li');
+                item.textContent = 'Not moved: ' + text;
+                failed.appendChild(item);
+            });
+            message.textContent = moved + ' moved, ' + result.remaining + ' to go...';
+            if (!result.remaining) {
+                message.textContent = 'Done. ' + moved + ' file(s) moved. See "Review moved files".';
+                return;
+            }
+        }
+        message.textContent = (result.message || 'Stopped.') + ' Close this and start again to move the rest.';
+    }
+
+    /**
+     * @param {string} action quarantinelist | quarantinebatch
+     * @param {Object<string, string>} [params]
+     */
+    async function showMovedFiles(action, params) {
+        try {
+            openDialog(await getText(actionUrl(action, params)));
+        } catch (e) {
+            openDialog(document.createTextNode('Could not open this. ' + e.message));
+        }
     }
 
     /**
@@ -514,6 +589,22 @@
             return;
         }
 
+        if (target.closest('[data-ao-quarantine-plan]')) {
+            await showQuarantinePlan();
+            return;
+        }
+
+        if (target.closest('[data-ao-quarantine-list]')) {
+            await showMovedFiles('quarantinelist');
+            return;
+        }
+
+        const batch = target.closest('[data-ao-batch]');
+        if (batch) {
+            await showMovedFiles('quarantinebatch', { Batch: batch.dataset.aoBatch });
+            return;
+        }
+
         const update = target.closest('[data-ao-update]');
         if (update) {
             await updateDetails(update);
@@ -526,6 +617,17 @@
             await toggleRow(row);
         }
     });
+
+    // a thumbnail that could not be made becomes a plain icon (error events do not bubble: capture)
+    document.addEventListener('error', (event) => {
+        const target = event.target;
+        if (target instanceof HTMLImageElement && target.classList.contains('ao-thumb')) {
+            const icon = document.createElement('span');
+            icon.className = 'ao-nothumb font-icon-p-attachment';
+            icon.setAttribute('aria-hidden', 'true');
+            target.replaceWith(icon);
+        }
+    }, true);
 
     let folderTimer = null;
     document.addEventListener('input', (event) => {
@@ -566,6 +668,12 @@
     });
 
     document.addEventListener('submit', async (event) => {
+        const move = event.target instanceof Element ? event.target.closest('form[data-ao-quarantine]') : null;
+        if (move) {
+            event.preventDefault();
+            await moveFiles(move);
+            return;
+        }
         const form = event.target instanceof Element ? event.target.closest('form[data-ao-post]') : null;
         if (form) {
             event.preventDefault();
@@ -574,8 +682,8 @@
     });
 
     /**
-     * The browser was opened for one file (address ends in ?FileID=123, e.g. from the "Open in file
-     * browser" link of a same-name or look-alike file): show its details straight away.
+     * File Review was opened for one file (address ends in ?FileID=123, e.g. from the "Open in File
+     * Review" link of a same-name or look-alike file): show its details straight away.
      */
     function openFileFromAddress() {
         const id = new URLSearchParams(window.location.search).get('FileID');

@@ -6,6 +6,7 @@ namespace Sunnysideup\AssetsOverview\Model;
 
 use Override;
 use SilverStripe\Assets\File;
+use SilverStripe\Assets\Image;
 use SilverStripe\Core\ClassInfo;
 use SilverStripe\Core\Convert;
 use SilverStripe\Core\Flushable;
@@ -16,17 +17,19 @@ use SilverStripe\ORM\DB;
 use SilverStripe\ORM\FieldType\DBField;
 use SilverStripe\Security\Permission;
 use SilverStripe\Versioned\Versioned;
+use Sunnysideup\AssetsOverview\Admin\AssetsOverviewAdmin;
 use Sunnysideup\AssetsOverview\Api\FileIndexer;
+use Sunnysideup\AssetsOverview\Api\Preview;
 use Sunnysideup\AssetsOverview\Filters\IssueFilter;
 use Sunnysideup\YesNoAnyFilter\FixBooleanSearchAsExtension;
 use Throwable;
 
 /**
- * Throw-away table behind the file browser: ONE ROW FOR EVERY FILE, whether it is in the
+ * Throw-away table behind File Review: ONE ROW FOR EVERY FILE, whether it is in the
  * database, on disk, or both. Everything worth filtering and sorting on is stored here
- * (copied from the file where needed), so the browser is a plain GridField.
+ * (copied from the file where needed), so File Review is a plain GridField.
  *
- * It is a cache: not versioned, safe to empty, rebuilt by the browser and the scan task.
+ * It is a cache: not versioned, safe to empty, rebuilt by File Review and the scan task.
  * Usage is kept until the file changes (see FileExtension) or until a flush.
  *
  * @property string $Name
@@ -199,37 +202,43 @@ class FileDetail extends DataObject implements Flushable
     }
 
     /**
-     * The problems you can filter on (the buttons below the list): key => label and SQL condition.
+     * The problems you can filter on (the buttons below the list): key => group (a row of buttons), label and SQL condition,
+     * in the order they are shown.
      * The conditions are fixed text and numbers from config.
      *
-     * @return array<string, array{label: string, where: string}>
+     * @return array<string, array{group: string, label: string, where: string, hint?: string}>
      */
     public static function issues(): array
     {
         $config = FileIndexer::singleton()->config();
         $large = (int) $config->get('warn_size_bytes');
         $veryLarge = (int) $config->get('bad_size_bytes');
+        $huge = (int) $config->get('huge_size_bytes');
         $dimension = (int) $config->get('warn_dimension');
         $table = '"' . static::config()->get('table_name') . '".';
         $col = static fn (string $name): string => $table . '"' . $name . '"';
-        $issue = static fn (string $label, string $where): array => ['label' => $label, 'where' => $where];
+        $issue = static fn (string $group, string $label, string $where): array => ['group' => $group, 'label' => $label, 'where' => $where];
 
         return [
-            'notindb' => $issue('Not in the database', $col('InDatabase') . ' = 0 AND COALESCE(' . $col('CopyState') . ", '') = ''"),
-            'leftovercopy' => $issue('Resized copy left behind', $col('CopyState') . " = '" . FileIndexer::COPY_LEFTOVER . "'"),
-            'onlycopy' => $issue('Resized copy: original missing', $col('CopyState') . " = '" . FileIndexer::COPY_ONLY_VERSION . "'"),
-            'missing' => $issue('Missing from disk', $col('InDatabase') . ' = 1 AND ' . $col('OnDisk') . ' = 0'),
-            'liveonly' => $issue('Live site only', $col('Status') . " = '" . FileIndexer::STATUS_LIVE_ONLY . "'"),
-            'unpublished' => $issue('Not published', $col('Status') . " IN ('draft', 'modified')"),
-            'unused' => $issue('Not used', $col('UsageState') . " = 'unused' AND " . $col('OnlyInOrphans') . ' = 0'),
-            'orphaned' => $issue('Only in blocks on no page', $col('OnlyInOrphans') . ' = 1'),
-            'pathlink' => $issue('Hard-coded link', $col('HasPathLink') . ' = 1'),
-            'samename' => $issue('Same name', $col('HasSameName') . ' = 1'),
-            'identical' => $issue('Identical copy', $col('HasDuplicate') . ' = 1'),
-            'lookalike' => $issue('Looks the same', $col('HasLookalike') . ' = 1'),
-            'large' => $issue('Large file', $col('SizeBytes') . ' >= ' . $large . ' AND ' . $col('SizeBytes') . ' < ' . $veryLarge),
-            'verylarge' => $issue('Very large file', $col('SizeBytes') . ' >= ' . $veryLarge),
-            'bigimage' => $issue('Very large image', '(' . $col('Width') . ' >= ' . $dimension . ' OR ' . $col('Height') . ' >= ' . $dimension . ')'),
+            'missing' => $issue('Errors', 'Missing from disk', $col('InDatabase') . ' = 1 AND ' . $col('OnDisk') . ' = 0'),
+            'onlycopy' => $issue('Errors', 'Resized copy: original missing', $col('CopyState') . " = '" . FileIndexer::COPY_ONLY_VERSION . "'"),
+            'notindb' => $issue('Errors', 'Not in the database', $col('InDatabase') . ' = 0 AND COALESCE(' . $col('CopyState') . ", '') = ''"),
+            'leftovercopy' => $issue('Errors', 'Resized copy left behind', $col('CopyState') . " = '" . FileIndexer::COPY_LEFTOVER . "'"),
+            'liveonly' => $issue('Status', 'Live site only', $col('Status') . " = '" . FileIndexer::STATUS_LIVE_ONLY . "'"),
+            'unpublished' => $issue('Status', 'Not published', $col('Status') . " IN ('draft', 'modified')"),
+            'unused' => $issue('Usage', 'Not used', $col('UsageState') . " = 'unused' AND " . $col('OnlyInOrphans') . ' = 0'),
+            'orphaned' => $issue('Usage', 'Only in blocks on no page', $col('OnlyInOrphans') . ' = 1'),
+            'pathlink' => $issue('Usage', 'Hard-coded link', $col('HasPathLink') . ' = 1'),
+            'identical' => $issue('Doubles', 'Identical copy', $col('HasDuplicate') . ' = 1'),
+            'lookalike' => $issue('Doubles', 'Looks the same', $col('HasLookalike') . ' = 1'),
+            'samename' => $issue('Doubles', 'Same name', $col('HasSameName') . ' = 1'),
+            'large' => $issue('Size', 'Large files', $col('SizeBytes') . ' >= ' . $large . ' AND ' . $col('SizeBytes') . ' < ' . $veryLarge)
+                + ['hint' => File::format_size($large) . ' to ' . File::format_size($veryLarge)],
+            'verylarge' => $issue('Size', 'XL files', $col('SizeBytes') . ' >= ' . $veryLarge . ' AND ' . $col('SizeBytes') . ' < ' . $huge)
+                + ['hint' => File::format_size($veryLarge) . ' to ' . File::format_size($huge)],
+            'huge' => $issue('Size', 'XXL files', $col('SizeBytes') . ' >= ' . $huge)
+                + ['hint' => File::format_size($huge) . ' or more'],
+            'bigimage' => $issue('Size', 'Very large image', '(' . $col('Width') . ' >= ' . $dimension . ' OR ' . $col('Height') . ' >= ' . $dimension . ')'),
         ];
     }
 
@@ -305,8 +314,18 @@ class FileDetail extends DataObject implements Flushable
     public function getThumbCell(): DBField
     {
         $file = $this->FileID ? $this->File() : null;
-        if ($file instanceof File && $file->exists()) {
-            return $this->html((string) $file->CMSThumbnail()->forTemplate());
+        $canDraw = $this->OnDisk && Preview::kindFor((string) $this->Extension) === 'image';
+        // for a picture the CMS does not treat as an image (e.g. TIFF) its thumbnail is only a generic icon
+        if ($file instanceof File && $file->exists() && ($file instanceof Image || ! $canDraw)) {
+            $thumbnail = (string) $file->CMSThumbnail()?->forTemplate();
+            if (str_contains($thumbnail, '<img')) {
+                return $this->html($thumbnail);
+            }
+        }
+
+        // pictures the CMS has no thumbnail for, including those that are only on disk
+        if ($canDraw) {
+            return $this->html('<img class="ao-thumb" src="' . Convert::raw2att(AssetsOverviewAdmin::previewLink($this, true)) . '" alt="" loading="lazy">');
         }
 
         return $this->html('<span class="ao-nothumb font-icon-p-attachment" aria-hidden="true"></span>');
@@ -368,8 +387,10 @@ class FileDetail extends DataObject implements Flushable
             $add('font-icon-image', 'ao-icon--warn', $this->LooksSameCount . ' other image(s) that look the same', (int) $this->LooksSameCount);
         }
 
-        if ($this->SizeBytes >= (int) $config->get('bad_size_bytes')) {
-            $add('font-icon-attention', 'ao-icon--bad', 'Very large file');
+        if ($this->SizeBytes >= (int) $config->get('huge_size_bytes')) {
+            $add('font-icon-attention', 'ao-icon--bad', 'XXL file');
+        } elseif ($this->SizeBytes >= (int) $config->get('bad_size_bytes')) {
+            $add('font-icon-attention', 'ao-icon--bad', 'XL file');
         } elseif ($this->SizeBytes >= (int) $config->get('warn_size_bytes')) {
             $add('font-icon-resize', 'ao-icon--warn', 'Large file');
         }

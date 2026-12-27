@@ -1,4 +1,4 @@
-/* File browser (admin/assets-browser). No build step: plain CSS. */
+/* File Review (admin/files-review). No build step: plain CSS. */
 
 /* the bar above the list */
 /* same left and right padding as the CMS button row above the list (toolbar--content), so the text lines up with the buttons */
@@ -8,7 +8,9 @@
 .ao-bar__progress { font-weight: 600; }
 
 /* the issue buttons below the list */
-.ao-issues { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.75rem 0; padding: 0 calc(3.077rem * 0.5); }
+.ao-issues { display: grid; gap: 0.5rem; margin: 0.75rem 0; padding: 0 calc(3.077rem * 0.5); }
+.ao-issues__row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.ao-issues__label { width: 5rem; font-weight: 700; }
 
 /* the list (a standard GridField) */
 .ao-grid .ss-gridfield-items td { vertical-align: middle; }
@@ -100,6 +102,7 @@ mark.ao-diff--gap { display: inline-block; min-width: 0.45em; height: 1em; verti
 .ao-dialog__close { float: right; }
 .ao-preview img { max-width: 100%; max-height: 78vh; display: block; margin: 0 auto; }
 .ao-preview iframe { width: 100%; height: 78vh; border: 0; }
+.ao-preview video, .ao-preview audio { display: block; width: 100%; max-height: 78vh; }
 .ao-form fieldset { border: 0; padding: 0; margin: 0.75rem 0; }
 .ao-form label { display: block; font-weight: normal; }
 .ao-form__buttons { display: flex; gap: 0.5rem; margin-top: 0.75rem; }

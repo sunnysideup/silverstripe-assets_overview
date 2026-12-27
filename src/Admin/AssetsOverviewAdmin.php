@@ -12,9 +12,10 @@ use SilverStripe\Assets\File;
 use SilverStripe\Assets\Folder;
 use SilverStripe\Assets\Image;
 use SilverStripe\Control\Controller;
-use SilverStripe\Control\Director;
 use SilverStripe\Control\HTTPRequest;
 use SilverStripe\Control\HTTPResponse;
+use SilverStripe\Control\HTTPStreamResponse;
+use SilverStripe\Control\Middleware\HTTPCacheControlMiddleware;
 use SilverStripe\Core\Convert;
 use SilverStripe\Core\Environment;
 use SilverStripe\Core\Injector\Injector;
@@ -43,10 +44,12 @@ use Sunnysideup\AssetsOverview\Api\AddAndRemoveFromDb;
 use Sunnysideup\AssetsOverview\Api\FileIndexer;
 use Sunnysideup\AssetsOverview\Api\FileMerger;
 use Sunnysideup\AssetsOverview\Api\FileScanner;
+use Sunnysideup\AssetsOverview\Api\Preview;
 use Sunnysideup\AssetsOverview\Api\SimilarFinder;
 use Sunnysideup\AssetsOverview\Api\UsageFinder;
 use Sunnysideup\AssetsOverview\Model\FileDetail;
 use Sunnysideup\AssetsOverview\Model\FileSource;
+use Sunnysideup\AssetsOverview\Traits\QuarantineActions;
 use Throwable;
 
 /**
@@ -61,6 +64,8 @@ use Throwable;
  */
 class AssetsOverviewAdmin extends ModelAdmin
 {
+    use QuarantineActions;
+
     /**
      * Rows per page.
      */
@@ -81,9 +86,9 @@ class AssetsOverviewAdmin extends ModelAdmin
      */
     private static int $usage_batch_size = 100;
 
-    private static string $url_segment = 'assets-browser';
+    private static string $url_segment = 'files-review';
 
-    private static string $menu_title = 'File browser';
+    private static string $menu_title = 'File Review';
 
     private static string $menu_icon_class = 'font-icon-menu-files';
 
@@ -107,6 +112,7 @@ class AssetsOverviewAdmin extends ModelAdmin
         'download' => 'ADMIN',
         'diskdetail' => 'ADMIN',
         'diskdownload' => 'ADMIN',
+        'preview' => 'ADMIN',
         'addtodatabase' => 'ADMIN',
         'confirmdelete' => 'ADMIN',
         'deletefile' => 'ADMIN',
@@ -123,6 +129,15 @@ class AssetsOverviewAdmin extends ModelAdmin
         'scanbatch' => 'ADMIN',
         'usagebatch' => 'ADMIN',
         'finishupdate' => 'ADMIN',
+        // these also need the default admin, see QuarantineActions
+        'quarantineplan' => 'ADMIN',
+        'quarantinestart' => 'ADMIN',
+        'quarantinemove' => 'ADMIN',
+        'quarantinelist' => 'ADMIN',
+        'quarantinebatch' => 'ADMIN',
+        'quarantinezip' => 'ADMIN',
+        'quarantinerestore' => 'ADMIN',
+        'quarantinedelete' => 'ADMIN',
     ];
 
     /**
@@ -134,6 +149,7 @@ class AssetsOverviewAdmin extends ModelAdmin
         'download' => 'download',
         'diskdetail' => 'diskdetail',
         'diskdownload' => 'diskdownload',
+        'preview' => 'preview',
         'addtodatabase' => 'addtodatabase',
         'confirmdelete' => 'confirmdelete',
         'deletefile' => 'deletefile',
@@ -150,6 +166,14 @@ class AssetsOverviewAdmin extends ModelAdmin
         'scanbatch' => 'scanbatch',
         'usagebatch' => 'usagebatch',
         'finishupdate' => 'finishupdate',
+        'quarantineplan' => 'quarantineplan',
+        'quarantinestart' => 'quarantinestart',
+        'quarantinemove' => 'quarantinemove',
+        'quarantinelist' => 'quarantinelist',
+        'quarantinebatch' => 'quarantinebatch',
+        'quarantinezip' => 'quarantinezip',
+        'quarantinerestore' => 'quarantinerestore',
+        'quarantinedelete' => 'quarantinedelete',
     ];
 
     /**
@@ -197,7 +221,7 @@ class AssetsOverviewAdmin extends ModelAdmin
 
         $gridField = parent::getGridField()->addExtraClass('ao-grid');
 
-        // "admin/assets-browser/?FileID=123" opens the browser showing just that file (the links in the
+        // "admin/files-review/?FileID=123" opens File Review showing just that file (the links in the
         // same-name and look-alike lists use this). Only when it is in the address: the grid's own
         // requests (sorting, paging, filtering) carry their own filter state.
         $fileID = (int) $this->getRequest()->getVar('FileID');
@@ -319,7 +343,7 @@ class AssetsOverviewAdmin extends ModelAdmin
         }
 
         $isPublic = ! str_starts_with((string) $row->DiskPath, '.protected/');
-        $isImage = $row->Category === 'image';
+        $kind = $row->OnDisk ? Preview::kindFor((string) $row->Extension) : '';
         $indexer = FileIndexer::singleton();
         $record = $row->InDatabase ? $indexer->liveRecordFor((string) $row->Path) : null;
         $original = $row->CopyState ? (string) FileIndexer::originalOfCopy((string) $row->Path) : '';
@@ -372,8 +396,8 @@ class AssetsOverviewAdmin extends ModelAdmin
             'Identical' => $identical,
             'Name' => $row->Name,
             'Info' => $info,
-            'PreviewURL' => $isPublic && $row->OnDisk ? Controller::join_links(Director::baseURL(), ASSETS_DIR, implode('/', array_map('rawurlencode', explode('/', (string) $row->DiskPath)))) : '',
-            'PreviewKind' => $isImage ? 'image' : (strtolower((string) $row->Extension) === 'pdf' ? 'pdf' : 'other'),
+            'PreviewURL' => $kind === '' ? '' : static::previewLink($row),
+            'PreviewKind' => $kind,
             'DownloadLink' => $this->endpointLink('diskdownload') . '?ID=' . $row->ID,
             'SecurityID' => SecurityToken::inst()->getValue(),
         ]);
@@ -388,6 +412,98 @@ class AssetsOverviewAdmin extends ModelAdmin
         }
 
         return HTTPRequest::send_file((string) file_get_contents($absolute), (string) $row->Name);
+    }
+
+    /**
+     * A picture, video, sound, PDF or text of a file, also when it is protected or only on disk.
+     * The request gives the number of a row in the list, never a path. It only reads.
+     */
+    public function preview(HTTPRequest $request): HTTPResponse
+    {
+        $id = (int) $request->getVar('ID');
+        $row = $this->canView() && $id > 0 ? FileDetail::get()->byID($id) : null;
+        $absolute = $row instanceof FileDetail ? $this->previewPath($row) : null;
+        $preview = $absolute === null ? null : Preview::singleton()->forFile($absolute, $request->getVar('size') === 'thumb');
+        if ($preview === null) {
+            return $this->notFound();
+        }
+
+        $response = isset($preview['body'])
+            ? HTTPResponse::create($preview['body'])
+            : $this->fileResponse($preview['path'], (string) $request->getHeader('Range'));
+        if (! $response instanceof HTTPResponse) {
+            return $this->notFound();
+        }
+
+        HTTPCacheControlMiddleware::singleton()->privateCache(true)->setMaxAge(3600);
+        // opened on its own, an SVG or a text file may not run or load anything
+        if (str_starts_with($preview['type'], 'image/svg') || str_starts_with($preview['type'], 'text/')) {
+            $response->addHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+        }
+
+        return $response
+            ->addHeader('Content-Type', $preview['type'])
+            ->addHeader('X-Content-Type-Options', 'nosniff')
+            ->addHeader('Content-Disposition', 'inline');
+    }
+
+    /**
+     * Address of the preview of a row; "v" changes with the file, so the browser does not show an old one.
+     */
+    public static function previewLink(FileDetail $row, bool $thumb = false): string
+    {
+        // as for endpointLink: the address of an action has the model in it
+        return Controller::join_links(static::singleton()->getLinkForModelClass(FileDetail::class), 'preview')
+            . '?ID=' . (int) $row->ID . ($thumb ? '&size=thumb' : '') . '&v=' . (int) $row->SizeBytes . '-' . (int) strtotime((string) $row->LastEdited);
+    }
+
+    protected function previewPath(FileDetail $row): ?string
+    {
+        if (! $row->FileID) {
+            return $this->safeDiskPath((string) $row->DiskPath);
+        }
+
+        $file = File::get()->byID((int) $row->FileID);
+        if (! $file instanceof File || ! $file->canView()) {
+            return null;
+        }
+
+        $absolute = FileIndexer::singleton()->absolutePathOf((string) $file->getFilename(), (string) $file->getHash());
+
+        return $absolute === null ? null : $this->safeDiskPath(substr($absolute, strlen(ASSETS_PATH) + 1));
+    }
+
+    /**
+     * A file, or the part of it that was asked for, without holding it in memory.
+     */
+    protected function fileResponse(string $absolute, string $range): ?HTTPResponse
+    {
+        $size = (int) filesize($absolute);
+        $stream = fopen($absolute, 'rb');
+        if ($stream === false) {
+            return null;
+        }
+
+        $part = Preview::byteRange($range, $size);
+        if ($part === null) {
+            return HTTPStreamResponse::create($stream, $size)->addHeader('Accept-Ranges', 'bytes');
+        }
+
+        [$start, $end] = $part;
+        $length = $end - $start + 1;
+        if ($end === $size - 1) {
+            fseek($stream, $start);
+        } else {
+            $slice = fopen('php://temp', 'w+b');
+            stream_copy_to_stream($stream, $slice, $length, $start);
+            fclose($stream);
+            rewind($slice);
+            $stream = $slice;
+        }
+
+        return HTTPStreamResponse::create($stream, $length, 206)
+            ->addHeader('Accept-Ranges', 'bytes')
+            ->addHeader('Content-Range', 'bytes ' . $start . '-' . $end . '/' . $size);
     }
 
     /**
@@ -940,9 +1056,6 @@ class AssetsOverviewAdmin extends ModelAdmin
             $looksSame->push($this->miniFile($match['file'], $this->lookReason($match), $file));
         }
 
-        $isImage = $file->appCategory() === 'image';
-        $isPdf = strtolower((string) $file->getExtension()) === 'pdf';
-
         return $this->fileSummary($file, $detail) + [
             'Info' => $this->infoList($file, $detail),
             'Usage' => $this->usageList($usage['items']),
@@ -957,8 +1070,7 @@ class AssetsOverviewAdmin extends ModelAdmin
             'CanDelete' => $file->canDelete(),
             'EditLink' => AssetAdmin::singleton()->getFileEditLink($file),
             'DownloadLink' => $this->actionLink('download', (int) $file->ID),
-            'PreviewURL' => $file->exists() ? $file->getURL() : '',
-            'PreviewKind' => $isImage ? 'image' : ($isPdf ? 'pdf' : 'other'),
+        ] + $this->previewData($file, $detail) + [
             'SecurityID' => SecurityToken::inst()->getValue(),
         ];
     }
@@ -1078,9 +1190,19 @@ class AssetsOverviewAdmin extends ModelAdmin
             },
             'Reason' => $reason,
             'Status' => $this->statusBadge($file),
-            'PreviewURL' => $file->exists() ? $file->getURL() : '',
+            'Thumb' => $detail instanceof FileDetail ? $detail->getThumbCell() : $file->CMSThumbnail(),
             'BrowserLink' => Controller::join_links($this->Link(), '?FileID=' . (int) $file->ID),
-        ]);
+        ] + $this->previewData($file, $detail));
+    }
+
+    /**
+     * @return array{PreviewURL: string, PreviewKind: string}
+     */
+    protected function previewData(File $file, ?FileDetail $detail): array
+    {
+        $kind = $detail instanceof FileDetail && $file->exists() ? Preview::kindFor((string) $file->getExtension()) : '';
+
+        return ['PreviewURL' => $kind === '' ? '' : static::previewLink($detail), 'PreviewKind' => $kind];
     }
 
     /**

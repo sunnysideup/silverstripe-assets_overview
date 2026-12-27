@@ -64,9 +64,30 @@ class HtmlLinkMatcher
     public function matchesPath(string $html): bool
     {
         // the editor's own [image src="..." id="12"] is an ID link: its src is not what gets used
-        $html = preg_replace('/\[(?:image|file_link)\b[^\]]*?\bid\s*=\s*["\']?\d+[^\]]*\]/i', '', $html) ?? $html;
+        return preg_match($this->pathRegex(), self::without_id_shortcodes($html)) === 1;
+    }
 
-        return preg_match($this->pathRegex(), $html) === 1;
+    /**
+     * Only the "assets/..." links in a text, one per line, with JSON escapes, URL encoding and HTML
+     * entities undone. Links in [image] and [file_link] shortcodes with an ID are left out.
+     */
+    public static function path_links_in(string $text): string
+    {
+        $text = preg_replace_callback(
+            '/\\\\+u([0-9a-f]{4})/i',
+            static fn (array $found): string => (string) mb_chr((int) hexdec($found[1]), 'UTF-8'),
+            $text
+        ) ?? $text;
+        $text = preg_replace('#\\\\+/#', '/', $text) ?? $text;
+        $text = self::without_id_shortcodes(html_entity_decode(rawurldecode($text), ENT_QUOTES | ENT_HTML5));
+        preg_match_all('#assets/[^"<>\r\n]*#i', $text, $found);
+
+        return implode("\n", $found[0]);
+    }
+
+    public static function without_id_shortcodes(string $html): string
+    {
+        return preg_replace('/\[(?:image|file_link)\b[^\]]*?\bid\s*=\s*["\']?\d+[^\]]*\]/i', '', $html) ?? $html;
     }
 
     /**
