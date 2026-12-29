@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Sunnysideup\AssetsOverview\Api;
 
 use RecursiveDirectoryIterator;
+use League\Flysystem\FilesystemException;
+use Psr\Log\LoggerInterface;
 use RecursiveIteratorIterator;
 use SilverStripe\Assets\File;
 use SilverStripe\Assets\FilenameParsing\NaturalFileIDHelper;
@@ -13,6 +15,7 @@ use SilverStripe\Core\ClassInfo;
 use SilverStripe\Core\Config\Config;
 use SilverStripe\Core\Config\Configurable;
 use SilverStripe\Core\Injector\Injectable;
+use SilverStripe\Core\Injector\Injector;
 use SilverStripe\ORM\DataList;
 use SilverStripe\ORM\DB;
 use Sunnysideup\AssetsOverview\Files\AllFilesInfo;
@@ -171,7 +174,7 @@ class FileIndexer
         $detail->Folder = $path !== '' && dirname($path) !== '.' ? dirname($path) : static::TOP_LEVEL_FOLDER;
         $detail->Extension = $extension;
         $detail->Category = $this->categoryFor($extension);
-        $detail->OnDisk = $path !== '' && $file->exists();
+        $detail->OnDisk = $path !== '' && $this->isOnDisk($file);
         $detail->Status = $this->statusOf($file);
         $detail->SourceID = (int) $file->SourceID;
         if ($write) {
@@ -200,7 +203,7 @@ class FileIndexer
             ! $this->config()->get('fix_hashes_of_missing_files')
             || (int) $file->ID <= 0
             || trim((string) $file->getFilename(), '/') === ''
-            || $file->exists()
+            || $this->isOnDisk($file)
         ) {
             return $file;
         }
@@ -213,6 +216,40 @@ class FileIndexer
         ++$this->hashesFixed;
 
         return File::get()->byID((int) $file->ID) ?? $file;
+    }
+
+    /**
+     * Like $file->exists(), but a file that can not be read (e.g. permissions) counts as there,
+     * so it is not listed as missing.
+     */
+    public function isOnDisk(File $file): bool
+    {
+        return $this->fileState($file) !== false;
+    }
+
+    /**
+     * There, and nothing stopped us reading it.
+     */
+    public function isReadable(File $file): bool
+    {
+        return $this->fileState($file) === true;
+    }
+
+    /**
+     * exists() reads the file to check its hash, and throws when it can not. One such file must
+     * not stop the whole update or the list.
+     *
+     * @return bool|null null when the file is there but can not be read
+     */
+    protected function fileState(File $file): ?bool
+    {
+        try {
+            return (bool) $file->exists();
+        } catch (FilesystemException $exception) {
+            Injector::inst()->get(LoggerInterface::class)->warning('File #' . (int) $file->ID . ' can not be read: ' . $exception->getMessage());
+
+            return null;
+        }
     }
 
     public function statusOf(File $file): string

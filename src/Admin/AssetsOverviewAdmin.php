@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Sunnysideup\AssetsOverview\Admin;
 
+use League\Flysystem\FilesystemException;
 use Override;
 use Psr\Log\LoggerInterface;
 use SilverStripe\Admin\ModelAdmin;
@@ -382,7 +383,7 @@ class AssetsOverviewAdmin extends ModelAdmin
                 $identical->push(ArrayData::create([
                     'Path' => (string) $file->getFilename(),
                     'BrowserLink' => Controller::join_links($this->Link(), '?FileID=' . (int) $file->ID),
-                    'IsMissing' => ! $file->exists(),
+                    'IsMissing' => ! FileIndexer::singleton()->isOnDisk($file),
                 ]));
             }
         }
@@ -408,7 +409,7 @@ class AssetsOverviewAdmin extends ModelAdmin
     {
         $row = $this->diskRowFromRequest($request);
         $absolute = $row instanceof FileDetail ? $this->safeDiskPath((string) $row->DiskPath) : null;
-        if ($absolute === null) {
+        if ($absolute === null || ! is_readable($absolute)) {
             return $this->notFound();
         }
 
@@ -424,7 +425,7 @@ class AssetsOverviewAdmin extends ModelAdmin
         $id = (int) $request->getVar('ID');
         $row = $this->canView() && $id > 0 ? FileDetail::get()->byID($id) : null;
         $absolute = $row instanceof FileDetail ? $this->previewPath($row) : null;
-        $preview = $absolute === null ? null : Preview::singleton()->forFile($absolute, $request->getVar('size') === 'thumb');
+        $preview = $absolute === null || ! is_readable($absolute) ? null : Preview::singleton()->forFile($absolute, $request->getVar('size') === 'thumb');
         if ($preview === null) {
             return $this->notFound();
         }
@@ -608,7 +609,7 @@ class AssetsOverviewAdmin extends ModelAdmin
         foreach ($todo->sort('FileID')->limit(max(1, (int) $this->config()->get('scan_batch_size'))) as $row) {
             $last = (int) $row->FileID;
             $file = $row->File();
-            if ($file instanceof File && $file->exists()) {
+            if ($file instanceof File && FileIndexer::singleton()->isReadable($file)) {
                 try {
                     FileScanner::singleton()->scan($file, $row);
                 } catch (Throwable $throwable) {
@@ -736,11 +737,15 @@ class AssetsOverviewAdmin extends ModelAdmin
     public function download(HTTPRequest $request): HTTPResponse
     {
         $file = $this->fileFromRequest($request);
-        if (! $file instanceof File || ! $file->exists()) {
+        if (! $file instanceof File || ! FileIndexer::singleton()->isReadable($file)) {
             return $this->notFound();
         }
 
-        return HTTPRequest::send_file($file->getString(), (string) $file->Name, (string) $file->getMimeType());
+        try {
+            return HTTPRequest::send_file((string) $file->getString(), (string) $file->Name, (string) $file->getMimeType());
+        } catch (FilesystemException) {
+            return $this->notFound();
+        }
     }
 
     public function confirmdelete(HTTPRequest $request): HTTPResponse
@@ -1087,7 +1092,7 @@ class AssetsOverviewAdmin extends ModelAdmin
             'Title' => (string) $file->Title,
             'Path' => $this->pathWithBoldName($file),
             'Type' => strtoupper((string) $file->getExtension()) . ' (' . $file->appCategory() . ')',
-            'Size' => $file->exists() ? File::format_size((int) $file->getAbsoluteSize()) : 'missing from disk',
+            'Size' => FileIndexer::singleton()->isReadable($file) ? File::format_size((int) $file->getAbsoluteSize()) : (FileIndexer::singleton()->isOnDisk($file) ? 'can not be read' : 'missing from disk'),
             'Width x height' => $detail instanceof FileDetail && $detail->Width ? $detail->Width . ' x ' . $detail->Height . ' pixels' : '',
             'Status' => $this->statusBadge($file),
             'Created' => $this->withAgo((string) $file->Created),
@@ -1182,7 +1187,7 @@ class AssetsOverviewAdmin extends ModelAdmin
             'NameHTML' => DBField::create_field('HTMLFragment', $nameHtml),
             'DiffText' => $differs,
             'FolderPath' => $folder === '.' ? '(top level)' : $folder,
-            'SizeHuman' => $file->exists() ? File::format_size((int) $file->getAbsoluteSize()) : 'missing',
+            'SizeHuman' => FileIndexer::singleton()->isReadable($file) ? File::format_size((int) $file->getAbsoluteSize()) : (FileIndexer::singleton()->isOnDisk($file) ? 'can not be read' : 'missing'),
             'Dimensions' => $detail instanceof FileDetail && $detail->Width ? $detail->Width . ' x ' . $detail->Height : '',
             'UsageText' => match (true) {
                 ! $detail instanceof FileDetail || ! $detail->UsageChecked => 'usage not checked',
@@ -1201,7 +1206,7 @@ class AssetsOverviewAdmin extends ModelAdmin
      */
     protected function previewData(File $file, ?FileDetail $detail): array
     {
-        $kind = $detail instanceof FileDetail && $file->exists() ? Preview::kindFor((string) $file->getExtension()) : '';
+        $kind = $detail instanceof FileDetail && FileIndexer::singleton()->isReadable($file) ? Preview::kindFor((string) $file->getExtension()) : '';
 
         return ['PreviewURL' => $kind === '' ? '' : static::previewLink($detail), 'PreviewKind' => $kind];
     }

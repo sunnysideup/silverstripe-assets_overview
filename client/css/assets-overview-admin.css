@@ -3,6 +3,11 @@
 /* our buttons, next to "Export to CSV" */
 .ao-bar { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-left: 0.5rem; }
 
+/* empty list: the button on its own line; there is nothing to export yet */
+.ao-start { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; margin: 0.75rem 0; padding: 0 calc(3.077rem * 0.5); }
+.ao-start p { margin: 0; font-size: 1.1em; }
+.ao-grid:has(.ao-start) .action_export { display: none; }
+
 /* messages of "Update file details", below the buttons; takes no room when there are none */
 /* same left and right padding as the CMS button row, so the text lines up with the buttons */
 .ao-status { display: flex; flex-wrap: wrap; gap: 0 1.5rem; padding: 0 calc(3.077rem * 0.5); }

@@ -85,7 +85,7 @@ class FileScanner
             || ! $detail->ContentHash
             || $detail->ContentHash !== self::hash_of($file)
             // a file on disk with no size was most likely not read properly last time
-            || ((int) $detail->SizeBytes === 0 && $file->exists());
+            || ((int) $detail->SizeBytes === 0 && FileIndexer::singleton()->isReadable($file));
     }
 
     /**
@@ -125,7 +125,7 @@ class FileScanner
         $detail->LooksSameCount = 0;
 
         try {
-            if ($file->exists()) {
+            if (FileIndexer::singleton()->isReadable($file)) {
                 $detail->SizeBytes = (int) min((int) $file->getAbsoluteSize(), 2_147_483_647);
                 $this->addImageDetails($file, $detail);
             }

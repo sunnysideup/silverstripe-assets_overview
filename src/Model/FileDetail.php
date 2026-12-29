@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Sunnysideup\AssetsOverview\Model;
 
 use Override;
+use League\Flysystem\FilesystemException;
 use SilverStripe\Assets\File;
 use SilverStripe\Assets\Image;
 use SilverStripe\Assets\Storage\AssetStore;
@@ -319,8 +320,13 @@ class FileDetail extends DataObject implements Flushable
         $file = $this->FileID ? $this->File() : null;
         $canDraw = $this->OnDisk && Preview::kindFor((string) $this->Extension) === 'image';
         // for a picture the CMS does not treat as an image (e.g. TIFF) its thumbnail is only a generic icon
-        if ($file instanceof File && $file->exists() && ($file instanceof Image || ! $canDraw)) {
-            $thumbnail = (string) $file->CMSThumbnail()?->forTemplate();
+        if ($file instanceof File && ($file instanceof Image || ! $canDraw) && FileIndexer::singleton()->isReadable($file)) {
+            try {
+                $thumbnail = (string) $file->CMSThumbnail()?->forTemplate();
+            } catch (FilesystemException) {
+                $thumbnail = '';
+            }
+
             if (str_contains($thumbnail, '<img')) {
                 return $this->html($thumbnail);
             }
@@ -365,7 +371,12 @@ class FileDetail extends DataObject implements Flushable
         $id = (int) $this->FileID;
         $file = Versioned::get_by_stage(File::class, Versioned::LIVE)->byID($id) ?? File::get()->byID($id);
 
-        return $file instanceof File && $file->getVisibility() === AssetStore::VISIBILITY_PROTECTED;
+        try {
+            return $file instanceof File && $file->getVisibility() === AssetStore::VISIBILITY_PROTECTED;
+        } catch (FilesystemException) {
+            // the web server can not read it, so a visitor can not open it either
+            return true;
+        }
     }
 
     public function getFlagsCell(): DBField

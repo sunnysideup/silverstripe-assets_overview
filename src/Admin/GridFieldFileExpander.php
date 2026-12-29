@@ -22,6 +22,9 @@ use Sunnysideup\AssetsOverview\Model\FileDetail;
  *    below the buttons), which does all the work
  *    (every file in the list, files only on disk, reading files, usage), a few files at a time.
  *    The default admin also gets the buttons to move files that are not in the database
+ *
+ * While the list is empty, there is only a green "Update file details" button, on its own line
+ * below the button row, with a sentence saying to click it.
  */
 class GridFieldFileExpander extends AbstractGridFieldComponent implements GridField_ColumnProvider, GridField_HTMLProvider
 {
@@ -62,6 +65,11 @@ class GridFieldFileExpander extends AbstractGridFieldComponent implements GridFi
 
     public function getHTMLFragments($gridField): array
     {
+        // nothing listed yet: show the one thing to do, and leave out what can not do anything
+        if (FileDetail::get()->count() === 0) {
+            return ['before' => $this->startHere()];
+        }
+
         $active = (string) $gridField->State->GridFieldFilterHeader->Columns->Issue('');
 
         $incomplete = $this->countIncomplete();
@@ -140,10 +148,35 @@ class GridFieldFileExpander extends AbstractGridFieldComponent implements GridFi
             ->count();
 
         // when every file has been checked, the button checks them all again (pages change)
-        $button = '<button type="button" class="btn btn-outline-secondary" data-ao-update' . ($unchecked > 0 ? '' : ' data-ao-recheck="1"') . ' '
+        $button = $this->updateButton('btn-outline-secondary', $unchecked === 0);
+
+        return $this->wrap('<div class="ao-bar">' . $button . $this->quarantineButtons() . '</div>');
+    }
+
+    /**
+     * For an empty list: the button and what it is for.
+     */
+    protected function startHere(): string
+    {
+        return $this->wrap(
+            '<div class="ao-start">' . $this->updateButton('btn-success') . '<p>No files listed yet. '
+            . 'Click <strong>Update file details</strong> to find them. Keep this page open until it says it is done.</p></div>'
+        ) . $this->status(0);
+    }
+
+    protected function updateButton(string $style, bool $recheck = false): string
+    {
+        return '<button type="button" class="btn ' . $style . '" data-ao-update' . ($recheck ? ' data-ao-recheck="1"' : '') . ' '
             . 'title="Finds new, changed and missing files, and where files are used. Keep this page open until it says it is done.">Update file details</button>';
+    }
+
+    /**
+     * The element the JavaScript reads the endpoint address and security token from.
+     */
+    protected function wrap(string $html): string
+    {
         return '<div class="ao" data-ao-url="' . Convert::raw2att(rtrim($this->adminLink, '/')) . '" data-ao-token="' . Convert::raw2att(SecurityToken::inst()->getValue()) . '">'
-            . '<div class="ao-bar">' . $button . $this->quarantineButtons() . '</div></div>';
+            . $html . '</div>';
     }
 
     protected function quarantineButtons(): string
