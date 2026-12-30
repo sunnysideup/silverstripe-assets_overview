@@ -14,6 +14,7 @@ use SilverStripe\Assets\Folder;
 use SilverStripe\Core\ClassInfo;
 use SilverStripe\Core\Config\Config;
 use SilverStripe\Core\Config\Configurable;
+use SilverStripe\Core\Extensible;
 use SilverStripe\Core\Injector\Injectable;
 use SilverStripe\Core\Injector\Injector;
 use SilverStripe\ORM\DataList;
@@ -34,6 +35,7 @@ use Sunnysideup\ResizeAllImages\Api\FileHasher;
  */
 class FileIndexer
 {
+    use Extensible;
     use Injectable;
     use Configurable;
 
@@ -177,6 +179,8 @@ class FileIndexer
         $detail->OnDisk = $path !== '' && $this->isOnDisk($file);
         $detail->Status = $this->statusOf($file);
         $detail->SourceID = (int) $file->SourceID;
+        // projects can copy their own file data into the row here
+        $this->extend('updateFileDetail', $detail, $file);
         if ($write) {
             $detail->write();
         }

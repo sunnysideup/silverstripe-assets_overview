@@ -640,6 +640,9 @@ class FileDetail extends DataObject implements Flushable
             $large->setTitle('Large file (' . File::format_size((int) FileIndexer::singleton()->config()->get('warn_size_bytes')) . ' or more)');
         }
 
+        // projects can turn their own filters into lists here
+        $this->extend('updateFileSearchFields', $fields);
+
         return $fields;
     }
 

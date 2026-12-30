@@ -17,6 +17,7 @@ use SilverStripe\ORM\DataObject;
 use SilverStripe\ORM\DataQuery;
 use SilverStripe\Reports\Report;
 use SilverStripe\SiteConfig\SiteConfig;
+use Sunnysideup\AssetsOverview\Admin\AssetsOverviewAdmin;
 use Sunnysideup\AssetsOverview\Api\ImageFieldFinder;
 
 /**
@@ -290,5 +291,11 @@ class ImagesPerFieldReport extends Report
     protected function getClassNameFieldCombos(): array
     {
         return new ImageFieldFinder()->Fields();
+    }
+
+    #[Override]
+    public function canView($member = null)
+    {
+        return AssetsOverviewAdmin::isAllowed($member);
     }
 }

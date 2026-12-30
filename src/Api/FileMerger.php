@@ -6,6 +6,7 @@ namespace Sunnysideup\AssetsOverview\Api;
 
 use SilverStripe\Assets\File;
 use SilverStripe\Assets\Folder;
+use SilverStripe\Core\Extensible;
 use SilverStripe\Core\Injector\Injectable;
 use SilverStripe\Core\Injector\Injector;
 use SilverStripe\ORM\DataObject;
@@ -24,6 +25,7 @@ use Throwable;
  */
 class FileMerger
 {
+    use Extensible;
     use Injectable;
 
     /**
@@ -361,6 +363,9 @@ class FileMerger
 
     protected function copySource(File $remove, File $keep): void
     {
+        // projects can carry their own file data over to the file that is kept
+        $this->extend('updateMergedFile', $remove, $keep);
+
         if ($remove->SourceID && ! $keep->SourceID) {
             $keep->SourceID = $remove->SourceID;
             $wasClean = $keep->isPublished() && ! $keep->isModifiedOnDraft();

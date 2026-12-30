@@ -11,11 +11,11 @@ use SilverStripe\ORM\DB;
 use SilverStripe\Core\Convert;
 use SilverStripe\Control\Director;
 use SilverStripe\Security\SecurityToken;
-use SilverStripe\Security\Permission;
 use SilverStripe\Security\Security;
 use SilverStripe\Versioned\Versioned;
 use SilverStripe\View\Requirements;
 use SilverStripe\View\SSViewer;
+use Sunnysideup\AssetsOverview\Admin\AssetsOverviewAdmin;
 use Sunnysideup\AssetsOverview\Files\AllFilesInfo;
 use Sunnysideup\AssetsOverview\Files\OneFileInfo;
 use Sunnysideup\AssetsOverview\Traits\FilesystemRelatedTraits;
@@ -128,7 +128,7 @@ class Fix extends ContentController
     protected function init()
     {
         parent::init();
-        if (! Permission::check('ADMIN')) {
+        if (! AssetsOverviewAdmin::isAllowed()) {
             return Security::permissionFailure($this);
         }
 

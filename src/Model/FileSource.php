@@ -106,6 +106,9 @@ class FileSource extends DataObject
             return $count;
         }
 
+        // projects can carry their own settings of this source over to $keep
+        $this->extend('onBeforeMergeInto', $keep);
+
         foreach (['File', 'File_Live', 'File_Versions', 'AssetsOverview_FileDetail'] as $table) {
             SQLUpdate::create('"' . $table . '"')
                 ->setAssignments(['"SourceID"' => (int) $keep->ID])
@@ -123,6 +126,7 @@ class FileSource extends DataObject
 
         $keep->write();
         $this->delete();
+        $this->extend('onAfterMergeInto', $keep);
 
         return $count;
     }

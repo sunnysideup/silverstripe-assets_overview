@@ -22,13 +22,13 @@ use SilverStripe\Forms\HiddenField;
 use SilverStripe\Forms\OptionsetField;
 use SilverStripe\ORM\FieldType\DBField;
 use SilverStripe\Core\Convert;
-use SilverStripe\Security\Permission;
 use SilverStripe\Security\Security;
 use SilverStripe\Security\SecurityToken;
 use SilverStripe\Versioned\Versioned;
 use SilverStripe\View\Requirements;
 use SilverStripe\View\SSViewer;
 use Sunnysideup\AssetsOverview\Api\AddAndRemoveFromDb;
+use Sunnysideup\AssetsOverview\Admin\AssetsOverviewAdmin;
 use Sunnysideup\AssetsOverview\Files\AllFilesInfo;
 use Sunnysideup\AssetsOverview\Files\OneFileInfo;
 use Sunnysideup\AssetsOverview\Traits\FilesystemRelatedTraits;
@@ -397,7 +397,7 @@ class View extends ContentController implements Flushable
     protected function init()
     {
         parent::init();
-        if (! Permission::check('ADMIN')) {
+        if (! AssetsOverviewAdmin::isAllowed()) {
             return Security::permissionFailure($this);
         }
 

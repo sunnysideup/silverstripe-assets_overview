@@ -179,9 +179,9 @@ class AssetsOverviewAdmin extends ModelAdmin
 
     /**
      * Only let the default admin (the one from SS_DEFAULT_ADMIN_USERNAME in .env) in,
-     * not every member with the ADMIN permission.
+     * not every member with the ADMIN permission. Set to false to let all administrators in.
      */
-    private static bool $default_admin_only = false;
+    private static bool $default_admin_only = true;
 
     public $showImportForm = false;
 
@@ -260,7 +260,7 @@ class AssetsOverviewAdmin extends ModelAdmin
             'StatusCell' => 'Status',
             'SourceCell' => 'Source',
         ];
-        $export = GridFieldExportButton::create('buttons-before-left')->setExportColumns([
+        $exportColumns = [
             // text that came from editors or from file names on disk: a leading = + - @ would run as a formula in a spreadsheet
             'Name' => static fn ($value): string => self::csvSafe($value),
             'Title' => static fn ($value): string => self::csvSafe($value),
@@ -277,18 +277,22 @@ class AssetsOverviewAdmin extends ModelAdmin
             'DuplicateCount' => 'Identical',
             'LooksSameCount' => 'Look-alikes',
             'AvgColor' => 'Colour',
-        ]);
+        ];
+        $sorting = [
+            'NameCell' => 'Name',
+            'SizeCell' => 'SizeBytes',
+            'UsedCell' => 'UsageCount',
+            'StatusCell' => 'Status',
+            'SourceCell' => 'Source.Title',
+        ];
+        // projects can add their own columns (with data they keep on FileDetail)
+        $this->extend('updateFileColumns', $columns, $sorting, $exportColumns);
+        $export = GridFieldExportButton::create('buttons-before-left')->setExportColumns($exportColumns);
 
         return GridFieldConfig::create()
             ->addComponent(GridFieldButtonRow::create('before'))
             ->addComponent(GridFieldToolbarHeader::create())
-            ->addComponent(GridFieldSortableHeader::create()->setFieldSorting([
-                'NameCell' => 'Name',
-                'SizeCell' => 'SizeBytes',
-                'UsedCell' => 'UsageCount',
-                'StatusCell' => 'Status',
-                'SourceCell' => 'Source.Title',
-            ]))
+            ->addComponent(GridFieldSortableHeader::create()->setFieldSorting($sorting))
             ->addComponent(GridFieldFilterHeader::create())
             ->addComponent(GridFieldDataColumns::create()->setDisplayFields($columns))
             ->addComponent($export)

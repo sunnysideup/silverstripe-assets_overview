@@ -639,21 +639,27 @@
     });
 
     /**
-     * The source list in a row of the main list: saves when a source is picked.
+     * A list in a row of the main list: saves when a value is picked. The source list is built in;
+     * projects can add their own with data-ao-inline-action (the endpoint) and data-ao-inline-field
+     * (the name of the posted value). A "note" in the response is shown in [data-ao-inline-note].
      *
      * @param {HTMLSelectElement} select
      */
-    async function saveInlineSource(select) {
+    async function saveInline(select) {
         const message = select.parentElement.querySelector('[data-ao-inline-message]');
+        const note = select.parentElement.querySelector('[data-ao-inline-note]');
         const data = tokenData();
         data.append('ID', select.dataset.aoFile);
-        data.append('SourceID', select.value);
+        data.append(select.dataset.aoInlineField || 'SourceID', select.value);
         select.disabled = true;
         message.textContent = 'Saving...';
-        const result = await postJson('setsource', data);
+        const result = await postJson(select.dataset.aoInlineAction || 'setsource', data);
         select.disabled = false;
         message.textContent = result.ok ? 'Saved' : (result.message || 'Not saved');
         if (result.ok) {
+            if (note && typeof result.note === 'string') {
+                note.textContent = result.note;
+            }
             window.setTimeout(() => {
                 message.textContent = '';
             }, 2500);
@@ -662,8 +668,8 @@
 
     document.addEventListener('change', async (event) => {
         const target = event.target instanceof Element ? event.target : null;
-        if (target && target.matches('[data-ao-source-inline]')) {
-            await saveInlineSource(target);
+        if (target && target.matches('[data-ao-source-inline], [data-ao-inline-action]')) {
+            await saveInline(target);
         }
     });
 

@@ -134,9 +134,16 @@ Rough numbers (one local test): hashing a 4000 x 3000 JPEG took about 0.1 second
 
 ### Permissions
 
-To narrow the browser further to the default admin only (the `.env` default admin, as the database migrations module does). This covers the browser, including its Sources tab, and the `FileSource` records, set `Sunnysideup\AssetsOverview\Admin\AssetsOverviewAdmin: default_admin_only: true`. The default is `false`.
+**Default admin only, out of the box.** Nothing needs to be set up for the default admin to see everything. File Review (`/admin/files-review/`), every action in it, the **Sources** tab, the `FileSource` records, the older `/assets-overview` page and the images per field report are limited to the default admin (the one set in `.env` with `SS_DEFAULT_ADMIN_USERNAME`). Without a default admin nobody can open them. To let every member with the `ADMIN` permission in:
 
-**Administrators only.** File Review (`/admin/files-review/`), every action in it, including the **Sources** tab, require the `ADMIN` permission, checked three times: `canView` of the admin (the core default also lets in anyone with "Access to all CMS sections", so it is overridden), the `ADMIN` code on every action in `$allowed_actions`, and `canView` again inside each action. The `FileDetail` cache rows themselves can not be created, edited or deleted by anyone (`canEdit` / `canCreate` / `canDelete` are false). The scan task is command line only (`can_run_in_browser` is false: a web request would hit the time limit); core still lets every task run in the browser in dev mode.
+```yml
+Sunnysideup\AssetsOverview\Admin\AssetsOverviewAdmin:
+  default_admin_only: false
+```
+
+Put that in your project's YAML config and flush. The default admin keeps access; other members with `ADMIN` gain it. Moving files that are not in the database stays default admin only.
+
+Every action has the `ADMIN` code in `$allowed_actions` and checks `canView` again. The `FileDetail` cache rows themselves can not be created, edited or deleted by anyone (`canEdit` / `canCreate` / `canDelete` are false). The scan task is command line only (`can_run_in_browser` is false: a web request would hit the time limit); core still lets every task run in the browser in dev mode.
 
 The endpoints that show or work things out (details and dialogs) only answer requests that carry `X-Requested-With` (set by the page's JavaScript), so another website can not make an administrator's browser trigger them. The CSV export puts a `'` in front of file names, titles and paths that start with `=`, `+`, `-` or `@` (spreadsheet formula injection). The older overview (`/assets-overview`, `Control/View.php`, `Control/Fix.php`) only uses `filter`, `sorter`, `displayer`, `extensions`, `limit` and `page` from the address after checking them against what the page offers, `ImagesPerFieldReport` only accepts a class / relation the dropdown lists, the cache is read back without letting it create objects, and the legacy convert, add-from-disk and delete-from-disk tasks only change anything for real on the command line. Everything shown is escaped (templates, `Convert::raw2xml` / `raw2att` in the cells), the JavaScript builds anything from data with `textContent`, the only `innerHTML` is server-built, escaped HTML, SQL values are bound parameters (identifiers come from the schema and config, never from the request), and "download" / "add to the database" for files on disk only accept paths that resolve to a file inside the assets folder.
 
@@ -145,6 +152,19 @@ Every action that changes something is a POST that needs the CMS security token,
 ### Missing files and wrong hashes
 
 A file that is in the database but not found on disk is often just a file with a wrong hash (copied, migrated or overwritten outside of Silverstripe). While a row is built or refreshed (the scan task, the browser's "Add them now", a file written or published, the row's refresh), a missing file with a filename is passed to the central `FileHasher` of `sunnysideup/resize-all-images`. If the file is on disk under another hash, the hash is fixed in `File`, `File_Live` and `File_Versions`, and the row shows the file as on disk. Files that are found are never touched. The scan task prints how many hashes it fixed. Switch off with `Sunnysideup\AssetsOverview\Api\FileIndexer.fix_hashes_of_missing_files: false`. Files that are not on disk at all stay "missing from disk".
+
+### Adding your own columns (extension hooks)
+
+| Extend | Hook | Use |
+| --- | --- | --- |
+| `Model\FileDetail` | `$db`, `$searchable_fields` | keep and filter your own data |
+| `Model\FileDetail` | `updateFileSearchFields(FieldList $fields)` | turn your filters into lists |
+| `Api\FileIndexer` | `updateFileDetail(FileDetail $detail, File $file)` | copy your file data into the row |
+| `Admin\AssetsOverviewAdmin` | `updateFileColumns(array &$columns, array &$sorting, array &$exportColumns)` | list and CSV columns |
+| `Api\FileMerger` | `updateMergedFile(File $remove, File $keep)` | carry data over when files are merged |
+| `Model\FileSource` | `onBeforeMergeInto($keep)`, `onAfterMergeInto($keep)` | carry data over when sources are merged |
+
+A list in a row can save itself: give the `<select>` `data-ao-inline-action` (your action), `data-ao-inline-field` (posted name) and `data-ao-file` (file ID), next to an element with `data-ao-inline-message`; a `note` in the JSON response is shown in `data-ao-inline-note`. Declare the action's `url_handlers` in YAML (on an extension they are ignored).
 
 ### Configuration
 
