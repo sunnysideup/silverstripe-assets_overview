@@ -102,6 +102,8 @@ class Quarantine
         $recorded = $indexer->recordedPaths();
         $missing = $indexer->missingRecordHashes();
         $links = $this->linkText();
+        // not an old version of an existing file (those are not listed), so its record was deleted
+        $deleted = $indexer->pathsInHistory();
 
         // a file and its resized copies stay or go together
         $groups = [];
@@ -115,6 +117,8 @@ class Quarantine
 
             if (array_any([$path, ...$names], fn (string $name): bool => $this->isLinked($links, $name))) {
                 $keep[$group] = 'Linked from page content.';
+            } elseif (isset($deleted[$path])) {
+                $keep[$group] = 'Had a record that was deleted: check it, or restore the record.';
             } elseif (str_ends_with(strtolower($path), '.webp') && isset($recorded[substr($path, 0, -5)])) {
                 $keep[$group] = 'Web (webp) version of a file in the database.';
             } elseif ($missing !== [] && is_readable($absolute) && isset($missing[(string) sha1_file($absolute)])) {

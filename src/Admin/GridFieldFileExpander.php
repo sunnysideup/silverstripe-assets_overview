@@ -150,7 +150,9 @@ class GridFieldFileExpander extends AbstractGridFieldComponent implements GridFi
         // when every file has been checked, the button checks them all again (pages change)
         $button = $this->updateButton('btn-outline-secondary', $unchecked === 0);
 
-        return $this->wrap('<div class="ao-bar">' . $button . $this->quarantineButtons() . '</div>');
+        $align = '<button type="button" class="btn btn-outline-secondary" data-ao-align title="Restore deleted records of files in use, and use ID links. Shows what would change first.">Align files</button>';
+
+        return $this->wrap('<div class="ao-bar">' . $button . $align . $this->quarantineButtons() . '</div>');
     }
 
     /**

@@ -47,11 +47,13 @@ use Sunnysideup\AssetsOverview\Api\FileMerger;
 use Sunnysideup\AssetsOverview\Api\FilePublisher;
 use Sunnysideup\AssetsOverview\Api\FileScanner;
 use Sunnysideup\AssetsOverview\Api\Preview;
+use Sunnysideup\AssetsOverview\Api\RecordRestorer;
 use Sunnysideup\AssetsOverview\Api\SimilarFinder;
 use Sunnysideup\AssetsOverview\Api\UsageFinder;
 use Sunnysideup\AssetsOverview\Api\ViewAccess;
 use Sunnysideup\AssetsOverview\Model\FileDetail;
 use Sunnysideup\AssetsOverview\Model\FileSource;
+use Sunnysideup\AssetsOverview\Traits\AlignActions;
 use Sunnysideup\AssetsOverview\Traits\QuarantineActions;
 use Throwable;
 
@@ -67,6 +69,7 @@ use Throwable;
  */
 class AssetsOverviewAdmin extends ModelAdmin
 {
+    use AlignActions;
     use QuarantineActions;
 
     /**
@@ -132,6 +135,10 @@ class AssetsOverviewAdmin extends ModelAdmin
         'scanbatch' => 'ADMIN',
         'usagebatch' => 'ADMIN',
         'finishupdate' => 'ADMIN',
+        'alignplan' => 'ADMIN',
+        'alignrestore' => 'ADMIN',
+        'alignlinks' => 'ADMIN',
+        'restorerecord' => 'ADMIN',
         // these also need the default admin, see QuarantineActions
         'quarantineplan' => 'ADMIN',
         'quarantinestart' => 'ADMIN',
@@ -169,6 +176,10 @@ class AssetsOverviewAdmin extends ModelAdmin
         'scanbatch' => 'scanbatch',
         'usagebatch' => 'usagebatch',
         'finishupdate' => 'finishupdate',
+        'alignplan' => 'alignplan',
+        'alignrestore' => 'alignrestore',
+        'alignlinks' => 'alignlinks',
+        'restorerecord' => 'restorerecord',
         'quarantineplan' => 'quarantineplan',
         'quarantinestart' => 'quarantinestart',
         'quarantinemove' => 'quarantinemove',
@@ -394,7 +405,11 @@ class AssetsOverviewAdmin extends ModelAdmin
             }
         }
 
+        $canRestore = ! $row->InDatabase && $row->OnDisk && ! $row->CopyState
+            && RecordRestorer::singleton()->planFor((string) $row->Path)['restore'] !== [];
+
         return $this->html('DiskDetail', [
+            'CanRestore' => $canRestore,
             'ID' => $row->ID,
             'IsLiveOnly' => (bool) $row->InDatabase,
             'IsOnDisk' => (bool) $row->OnDisk,
@@ -1077,6 +1092,7 @@ class AssetsOverviewAdmin extends ModelAdmin
             'HasImageHash' => $detail instanceof FileDetail && $detail->ImageHash,
             'CanEdit' => $file->canEdit(),
             'CanDelete' => $file->canDelete(),
+            'HasPathLinks' => (bool) array_filter($usage['items'], static fn (array $item): bool => str_contains(implode(' ', $item['via']), '(hard-coded link)')),
             'EditLink' => AssetAdmin::singleton()->getFileEditLink($file),
             'DownloadLink' => $this->actionLink('download', (int) $file->ID),
         ] + $this->previewData($file, $detail) + [

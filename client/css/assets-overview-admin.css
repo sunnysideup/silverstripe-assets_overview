@@ -105,6 +105,7 @@ mark.ao-diff--gap { display: inline-block; min-width: 0.45em; height: 1em; verti
 .ao-dialog { width: min(900px, 94vw); max-height: 92vh; border: 0; border-radius: 6px; padding: 1rem 1.25rem; box-shadow: 0 8px 40px rgba(0, 0, 0, 0.35); }
 .ao-dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
 .ao-dialog__close { float: right; }
+.ao-dialog h4 { font-size: 1rem; margin-top: 1rem; }
 .ao-preview img { max-width: 100%; max-height: 78vh; display: block; margin: 0 auto; }
 .ao-preview iframe { width: 100%; height: 78vh; border: 0; }
 .ao-preview video, .ao-preview audio { display: block; width: 100%; max-height: 78vh; }

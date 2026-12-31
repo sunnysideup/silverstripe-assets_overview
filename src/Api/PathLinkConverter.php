@@ -67,6 +67,20 @@ class PathLinkConverter
     private array $planned = [];
 
     /**
+     * @var string[] when set, only addresses of these paths are looked at
+     */
+    private array $only = [];
+
+    /**
+     * Only change (and report) addresses of one file.
+     */
+    public function setOnlyFile(File $file): void
+    {
+        $live = Versioned::get_by_stage(File::class, Versioned::LIVE)->setDataQueryParam('Subsite.filter', false)->byID((int) $file->ID);
+        $this->only = array_values(array_filter(array_unique([(string) $file->getFilename(), $live ? (string) $live->getFilename() : ''])));
+    }
+
+    /**
      * Count files that are about to be restored as published, so a dry run shows the full effect.
      *
      * @param array<int, string> $planned ID => path
@@ -141,7 +155,7 @@ class PathLinkConverter
             '#(<a\b[^>]*?\shref\s*=\s*)(["\'])(.*?)\2#is',
             function (array $found) use ($where, &$report): string {
                 $link = $this->ownAssetLink($found[3]);
-                if (! $link) {
+                if (! $link || ! $this->isWanted($link['path'])) {
                     return $found[0];
                 }
 
@@ -173,7 +187,7 @@ class PathLinkConverter
         }
 
         $link = isset($attributes['src']) ? $this->ownAssetLink($attributes['src']) : null;
-        if (! $link) {
+        if (! $link || ! $this->isWanted($link['path'])) {
             return $tag;
         }
 
@@ -203,6 +217,18 @@ class PathLinkConverter
         }
 
         return $code . ']';
+    }
+
+    protected function isWanted(string $path): bool
+    {
+        if ($this->only === []) {
+            return true;
+        }
+
+        // also the protected address and resized copies of it, so these are reported
+        $path = (string) preg_replace('#(^|/)[0-9a-f]{10}/#', '$1', $path);
+
+        return array_intersect([$path, (string) FileIndexer::originalOfCopy($path)], $this->only) !== [];
     }
 
     protected function sameShape(int $width, int $height, int $realWidth, int $realHeight): bool

@@ -3,6 +3,9 @@
         <% if $IsOnDisk %>
             <a class="btn btn-outline-secondary btn-sm" href="$DownloadLink">Download</a>
         <% end_if %>
+        <% if $CanRestore %>
+            <button type="button" class="btn btn-primary btn-sm" data-ao-restore data-ao-detail-id="$ID">Restore record</button>
+        <% end_if %>
         <% if not $IsLiveOnly && not $IsLeftoverCopy && not $IsOnlyVersion %>
             <button type="button" class="btn btn-outline-primary btn-sm" data-ao-addtodb data-ao-detail-id="$ID">Add to the database as a draft</button>
         <% end_if %>
@@ -19,6 +22,9 @@
     </div>
 
     <div class="ao-detail__info">
+        <% if $CanRestore %>
+            <p class="ao-warn">This file had a record that was deleted. <strong>Restore record</strong> brings it back with the same ID, published, so inserted images and links work again.</p>
+        <% end_if %>
         <% if $IsLeftoverCopy %>
             <p class="ao-warn">This is a resized copy left behind: there is no record of the file it was made from. Check for direct links to it before you move or delete it.</p>
         <% else_if $IsOnlyVersion %>

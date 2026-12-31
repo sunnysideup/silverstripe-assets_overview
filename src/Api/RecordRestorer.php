@@ -50,7 +50,7 @@ class RecordRestorer
             }
 
             foreach ($names as $name) {
-                $id = (int) DB::prepared_query('SELECT MAX("RecordID") FROM "File_Versions" WHERE "FileFilename" = ?', [$name])->value();
+                $id = $this->lastIDFor($name);
                 if ($id > 0) {
                     $this->consider($id, $recorded, $plan);
 
@@ -58,6 +58,26 @@ class RecordRestorer
                 }
             }
         }
+
+        return $plan;
+    }
+
+    /**
+     * The same for one file on disk, whether or not text uses it.
+     *
+     * @return array{restore: array<int, array{path: string, version: int}>, skipped: array<string, string[]>}
+     */
+    public function planFor(string $path): array
+    {
+        $plan = ['restore' => [], 'skipped' => []];
+        $id = $this->lastIDFor($path);
+        if ($id > 0) {
+            $recorded = $this->recordedPaths();
+            $this->consider($id, $recorded, $plan);
+        }
+
+        // the record may have had another name since
+        $plan['restore'] = array_filter($plan['restore'], static fn (array $item): bool => $item['path'] === $path);
 
         return $plan;
     }
@@ -84,6 +104,11 @@ class RecordRestorer
         }
 
         return $done;
+    }
+
+    protected function lastIDFor(string $path): int
+    {
+        return (int) DB::prepared_query('SELECT MAX("RecordID") FROM "File_Versions" WHERE "FileFilename" = ?', [$path])->value();
     }
 
     /**

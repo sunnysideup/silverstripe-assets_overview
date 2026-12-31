@@ -77,7 +77,8 @@ class FileIndexer
     private static int $similar_distance = 5;
 
     /**
-     * A disk file whose path is in the version history of a file is an old version, not a stray file.
+     * A disk file whose path is in the version history of a file that still exists is an old version,
+     * not a stray file.
      */
     private static bool $ignore_files_in_version_history = true;
 
@@ -329,6 +330,32 @@ class FileIndexer
     }
 
     /**
+     * Paths in the version history (empty when ignore_files_in_version_history is off).
+     *
+     * @param bool $ofExistingFiles only the history of files that still have a record
+     * @return array<string, true>
+     */
+    public function pathsInHistory(bool $ofExistingFiles = false): array
+    {
+        if (! $this->config()->get('ignore_files_in_version_history')) {
+            return [];
+        }
+
+        $sql = 'SELECT DISTINCT "v"."FileFilename" FROM "File_Versions" AS "v" WHERE "v"."FileFilename" <> \'\'';
+        if ($ofExistingFiles) {
+            $sql .= ' AND (EXISTS (SELECT 1 FROM "File" WHERE "File"."ID" = "v"."RecordID")'
+                . ' OR EXISTS (SELECT 1 FROM "File_Live" WHERE "File_Live"."ID" = "v"."RecordID"))';
+        }
+
+        $paths = [];
+        foreach (DB::query($sql) as $row) {
+            $paths[static::normalisePath((string) $row['FileFilename'])] = true;
+        }
+
+        return $paths;
+    }
+
+    /**
      * Rows for files that have no draft record: files that are on disk but not in the database,
      * files that only have a live record, and resized copies that are left behind. Also removes rows
      * for things that are gone or have since been added to the database.
@@ -360,12 +387,8 @@ class FileIndexer
             }
         }
 
-        $oldVersions = [];
-        if ($this->config()->get('ignore_files_in_version_history')) {
-            foreach (DB::query('SELECT DISTINCT "FileFilename" FROM "File_Versions" WHERE "FileFilename" IS NOT NULL AND "FileFilename" <> \'\'') as $row) {
-                $oldVersions[static::normalisePath((string) $row['FileFilename'])] = true;
-            }
-        }
+        // the file of a deleted record is listed, so it can be seen and restored
+        $oldVersions = $this->pathsInHistory(true);
 
         $files = iterator_to_array($this->walkDisk());
         $strays = [];

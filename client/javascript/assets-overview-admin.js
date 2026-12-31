@@ -344,7 +344,13 @@
             button.disabled = false;
             return;
         }
-        if (['mergefiles', 'movefile', 'quarantinerestore', 'quarantinedelete'].includes(form.dataset.aoPost)) {
+        if (form.dataset.aoPost === 'alignrestore') {
+            // show what step 2 would do now
+            reloadOnClose = true;
+            await showAlignPlan();
+            return;
+        }
+        if (['mergefiles', 'movefile', 'alignlinks', 'quarantinerestore', 'quarantinedelete'].includes(form.dataset.aoPost)) {
             reloadOnClose = true;
         } else if (result.id) {
             removeRowOfFile(result.id);
@@ -421,6 +427,31 @@
             openDialog(await getText(actionUrl(action, params)));
         } catch (e) {
             openDialog(document.createTextNode('Could not open this. ' + e.message));
+        }
+    }
+
+    /**
+     * The dry run of "Align files", or of the ID links to one file.
+     *
+     * @param {string} [id] file ID
+     */
+    async function showAlignPlan(id) {
+        openDialog(document.createTextNode('Looking through the text and files. This can take a minute...'));
+        const data = tokenData();
+        data.append('ID', id || '0');
+        try {
+            const response = await fetch(actionUrl('alignplan'), {
+                method: 'POST',
+                body: data,
+                credentials: 'same-origin',
+                headers: { 'X-Requested-With': 'XMLHttpRequest' },
+            });
+            if (!response.ok) {
+                throw new Error('Request failed (' + response.status + ')');
+            }
+            openDialog(await response.text());
+        } catch (e) {
+            openDialog(document.createTextNode('Could not work out what to change. ' + e.message));
         }
     }
 
@@ -525,6 +556,12 @@
             return;
         }
 
+        const align = target.closest('[data-ao-align]');
+        if (align) {
+            await showAlignPlan(fileId(align));
+            return;
+        }
+
         const planButton = target.closest('[data-ao-plan]');
         if (planButton) {
             await showMergePlan(planButton.closest('[data-ao-merge]'));
@@ -559,16 +596,17 @@
             return;
         }
 
-        const addToDb = target.closest('[data-ao-addtodb]');
+        const addToDb = target.closest('[data-ao-addtodb], [data-ao-restore]');
         if (addToDb) {
-            if (!window.confirm('Add this file to the database and publish it?')) {
+            const restore = addToDb.hasAttribute('data-ao-restore');
+            if (!window.confirm(restore ? 'Restore the record and publish it?' : 'Add this file to the database?')) {
                 return;
             }
             const data = tokenData();
             data.append('ID', addToDb.dataset.aoDetailId);
             const message = addToDb.parentElement.querySelector('[data-ao-message]');
             addToDb.disabled = true;
-            const result = await postJson('addtodatabase', data);
+            const result = await postJson(restore ? 'restorerecord' : 'addtodatabase', data);
             message.textContent = result.message || '';
             addToDb.disabled = Boolean(result.ok);
             if (result.ok && result.fileID) {

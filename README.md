@@ -78,7 +78,7 @@ Paths are compared without doubled slashes. A file is matched by its path, or by
 The list reads one throw-away table, `AssetsOverview_FileDetail`, with one row per file (`FileID` links to the `File`; it is 0 for a file that is only on disk). Name, title, path, folder, extension, status, source, on disk, size, dimensions, colour, usage and the same-name / identical / look-alike counts are all columns in it, so every one of them can be filtered and sorted without limit. It is a cache: not versioned, safe to empty, rebuilt by the task below (or by the "Update file details" button).
 
  * Saving, publishing or deleting a file updates its row straight away (`FileExtension`).
- * "Update file details" (and the task) walks the assets folder. It leaves out resized copies, `.htaccess` and similar (`AllFilesInfo.not_real_file_substrings`), system files (TinyMCE's `_tinymce` folder and `web.config`; `FileIndexer.extra_ignored_substrings`), error pages, and files whose path is in a file's version history (old versions; `FileIndexer.ignore_files_in_version_history`). Files in `.protected` are matched by their normal path.
+ * "Update file details" (and the task) walks the assets folder. It leaves out resized copies, `.htaccess` and similar (`AllFilesInfo.not_real_file_substrings`), system files (TinyMCE's `_tinymce` folder and `web.config`; `FileIndexer.extra_ignored_substrings`), error pages, and files whose path is in the version history of a file that still exists (old versions; `FileIndexer.ignore_files_in_version_history`). Files whose record was deleted are listed, so they can be restored; "Move files not in the database" leaves them. Files in `.protected` are matched by their normal path.
 
 ### Where is a file used?
 
@@ -116,6 +116,14 @@ Back up the database first. In this order:
 2. **ID links and images** (`PathLinkConverter`): see below. An `<img>` becomes an `[image]` only when it will look the same (standard attributes, a width, the same shape as the picture).
 
 Safe to run again. What can not be done is listed (e.g. the file is no longer on disk).
+
+The same is in File Review:
+
+* **Align files** (above the list): step 1 restores records, step 2 uses ID links. Each shows a dry run and asks for confirmation.
+* **Restore record**: on a file that is only on disk and had a record before.
+* **Use ID links**: on a file that some text links to by its address. Changes only that file's links and images.
+
+Projects that want it done on release run `sake tasks:assets-overview-align --apply` from a migration.
 
 ### Move to another folder
 

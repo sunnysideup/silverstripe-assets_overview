@@ -9,6 +9,7 @@
         <button type="button" class="btn btn-outline-secondary btn-sm" data-ao-refresh title="Scan the file again and check where it is used">Refresh details</button>
         <% if $CanEdit %><button type="button" class="btn btn-outline-secondary btn-sm" data-ao-dialog="moveform">Move to another folder</button><% end_if %>
         <% if $CanEdit %><button type="button" class="btn btn-outline-primary btn-sm" data-ao-dialog="mergeform">Merge with another file</button><% end_if %>
+        <% if $CanEdit && $HasPathLinks %><button type="button" class="btn btn-outline-primary btn-sm" data-ao-align title="Some text links to this file by its address">Use ID links</button><% end_if %>
         <% if $CanDelete %><button type="button" class="btn btn-outline-danger btn-sm" data-ao-dialog="confirmdelete">Delete</button><% end_if %>
     </div>
 
