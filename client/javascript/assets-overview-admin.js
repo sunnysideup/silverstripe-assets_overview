@@ -641,7 +641,8 @@
     /**
      * A list in a row of the main list: saves when a value is picked. The source list is built in;
      * projects can add their own with data-ao-inline-action (the endpoint) and data-ao-inline-field
-     * (the name of the posted value). A "note" in the response is shown in [data-ao-inline-note].
+     * (the name of the posted value). A "note" in the response is shown in [data-ao-inline-note], and
+     * "cells" (column name => HTML from the server) replace those cells of the row.
      *
      * @param {HTMLSelectElement} select
      */
@@ -657,6 +658,13 @@
         select.disabled = false;
         message.textContent = result.ok ? 'Saved' : (result.message || 'Not saved');
         if (result.ok) {
+            const row = select.closest('tr');
+            Object.entries(result.cells || {}).forEach(([column, html]) => {
+                const cell = row && row.querySelector('.col-' + column);
+                if (cell) {
+                    cell.innerHTML = html;
+                }
+            });
             if (note && typeof result.note === 'string') {
                 note.textContent = result.note;
             }

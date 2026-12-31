@@ -99,14 +99,23 @@ Changes made in File Review (source, move, and a project's own inline lists that
 
 ### Hard-coded links
 
-```
-sake tasks:assets-overview-fix-path-links --list   # dry run: counts, and what is left alone
-sake tasks:assets-overview-fix-path-links --apply  # change them
-```
-
-Turns `<a href="/assets/...">` into `<a href="[file_link,id=..]">` in every HTML field. **Back up the database first:** the text is written straight to the draft and live tables, each on their own, so nothing is published, no record becomes "Modified", and there is no new version to roll back to. Only addresses that belong to exactly one published file, on disk, that anyone can view are changed. Images (`<img src>`), resized copies, unknown addresses and restricted files are reported and left alone. Add old domains of the site to `Sunnysideup\AssetsOverview\Api\PathLinkConverter.own_hosts`. A project can wrap the task in an atomic migration so it runs on release.
+Turns `<a href="/assets/...">` into `<a href="[file_link,id=..]">` in every HTML field. **Back up the database first:** the text is written straight to the draft and live tables, each on their own, so nothing is published, no record becomes "Modified", and there is no new version to roll back to. Only addresses that belong to exactly one published file, on disk, that anyone can view are changed. Resized copies, unknown addresses and restricted files are reported and left alone. Add old domains of the site to `Sunnysideup\AssetsOverview\Api\PathLinkConverter.own_hosts`. A project can wrap the task in an atomic migration so it runs on release.
 
 The "Move files not in the database" tool keeps files whose address appears in any text, including the `src` of an `[image]` whose record has been deleted.
+
+### Aligning page text, records and files
+
+```
+sake tasks:assets-overview-align --list    # dry run
+sake tasks:assets-overview-align --apply
+```
+
+Back up the database first. In this order:
+
+1. **Restore records** (`RecordRestorer`): a file that page text still uses, that is on disk and public, but whose record was deleted, gets its record back with the same ID (from the version history), published. No file is moved or changed.
+2. **ID links and images** (`PathLinkConverter`): see below. An `<img>` becomes an `[image]` only when it will look the same (standard attributes, a width, the same shape as the picture).
+
+Safe to run again. What can not be done is listed (e.g. the file is no longer on disk).
 
 ### Move to another folder
 

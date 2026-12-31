@@ -15,14 +15,16 @@ use Sunnysideup\AssetsOverview\Model\FileDetail;
 
 /**
  * Changes hard-coded links to files (<a href="/assets/...">) into ID links ([file_link,id=12]),
- * which keep working when a file is moved or renamed.
+ * and plain <img src="/assets/..."> tags into inserted images ([image id=12]), which keep working
+ * when a file is moved or renamed.
  *
  * The text is changed straight in the database, in the draft and the live table each on their own.
  * So nothing is published (other unpublished changes stay waiting) and no record becomes
  * "Modified". There is no new version, so back up the database first.
  *
- * Only links whose address is exactly that of one published file that anyone can view are
- * changed. Everything else is reported and left alone, including images (<img src>).
+ * Only addresses that are exactly that of one published file that anyone can view are changed.
+ * An image is only changed when it will look the same: standard attributes only, a width, and the
+ * same shape as the picture. Everything else is reported and left alone.
  */
 class PathLinkConverter
 {
@@ -57,18 +59,40 @@ class PathLinkConverter
      */
     private array $onDisk = [];
 
+    private const IMAGE_ATTRIBUTES = ['src', 'alt', 'class', 'width', 'height', 'loading', 'title'];
+
+    /**
+     * @var array<int, string> ID => path of files that will have a record again (for a dry run)
+     */
+    private array $planned = [];
+
+    /**
+     * Count files that are about to be restored as published, so a dry run shows the full effect.
+     *
+     * @param array<int, string> $planned ID => path
+     */
+    public function setPlanned(array $planned): void
+    {
+        $this->planned = $planned;
+    }
+
     /**
      * @param bool $apply false: only report what would change
-     * @return array{links: int, records: array<string, true>, files: array<int, true>, skipped: array<string, string[]>}
+     * @return array{links: int, images: int, records: array<string, true>, files: array<int, true>, skipped: array<string, string[]>}
      */
     public function run(bool $apply): array
     {
         $this->loadFiles();
-        $report = ['links' => 0, 'records' => [], 'files' => [], 'skipped' => []];
+        $report = ['links' => 0, 'images' => 0, 'records' => [], 'files' => [], 'skipped' => []];
         $draftRecords = [];
         foreach (UsageFinder::singleton()->htmlFieldTargets() as $target) {
             foreach ($target['tables'] as $table => $stage) {
                 $column = $target['column'];
+                // a code in a field that does not process them would show as text
+                if (! DataObject::singleton($target['class'])->dbObject($column)->getProcessShortcodes()) {
+                    continue;
+                }
+
                 $rows = [];
                 foreach (DB::prepared_query('SELECT "ID", "' . $column . '" AS "Html" FROM "' . $table . '" WHERE "' . $column . '" LIKE ?', ['%assets/%']) as $row) {
                     $rows[(int) $row['ID']] = (string) $row['Html'];
@@ -105,15 +129,13 @@ class PathLinkConverter
      */
     protected function convert(string $html, string $where, array &$report): string
     {
-        // images are only reported: changing them can change how a page looks
-        if (preg_match_all('#<img\b[^>]*?\ssrc\s*=\s*(["\'])(.*?)\1#is', $html, $images)) {
-            foreach ($images[2] as $src) {
-                $link = $this->ownAssetLink($src);
-                if ($link) {
-                    $report['skipped']['Image (not changed)'][] = $where . ': ' . $link['path'];
-                }
-            }
-        }
+        $html = (string) preg_replace_callback(
+            '#<img\b([^<>\[\]]*?)\s*/?>#is',
+            function (array $found) use ($where, &$report): string {
+                return $this->convertImage($found[0], $found[1], $where, $report);
+            },
+            $html
+        );
 
         return (string) preg_replace_callback(
             '#(<a\b[^>]*?\shref\s*=\s*)(["\'])(.*?)\2#is',
@@ -140,9 +162,58 @@ class PathLinkConverter
     }
 
     /**
+     * @param array<string, mixed> $report
+     */
+    protected function convertImage(string $tag, string $attributeText, string $where, array &$report): string
+    {
+        preg_match_all('#([a-zA-Z_:\-]+)\s*=\s*"([^"]*)"#', $attributeText, $found, PREG_SET_ORDER);
+        $attributes = [];
+        foreach ($found as $match) {
+            $attributes[strtolower($match[1])] = $match[2];
+        }
+
+        $link = isset($attributes['src']) ? $this->ownAssetLink($attributes['src']) : null;
+        if (! $link) {
+            return $tag;
+        }
+
+        $leftOver = trim((string) preg_replace('#([a-zA-Z_:\-]+)\s*=\s*"([^"]*)"#', '', $attributeText), " \t\r\n/");
+        [$id, $problem] = $this->fileFor($link['path']);
+        $size = $problem === '' ? @getimagesize(ASSETS_PATH . '/' . $link['path']) : false;
+        $problem = match (true) {
+            $problem !== '' => $problem,
+            $leftOver !== '' || array_diff(array_keys($attributes), self::IMAGE_ATTRIBUTES) !== [] => 'Has extra settings',
+            ! $size || ! $size[0] || ! $size[1] => 'Not a picture we can measure',
+            ! ctype_digit($attributes['width'] ?? '') => 'Has no width',
+            isset($attributes['height']) && ! $this->sameShape((int) $attributes['width'], (int) $attributes['height'], $size[0], $size[1]) => 'Shown in a different shape',
+            default => '',
+        };
+        if ($problem !== '') {
+            $report['skipped']['Image left as it is: ' . lcfirst($problem)][] = $where . ': ' . $link['path'];
+
+            return $tag;
+        }
+
+        ++$report['images'];
+        $report['files'][$id] = true;
+        $code = '[image src="/assets/' . htmlspecialchars($link['path'], ENT_QUOTES) . '" id="' . $id . '"';
+        unset($attributes['src']);
+        foreach ($attributes as $name => $value) {
+            $code .= ' ' . $name . '="' . $value . '"';
+        }
+
+        return $code . ']';
+    }
+
+    protected function sameShape(int $width, int $height, int $realWidth, int $realHeight): bool
+    {
+        return $height > 0 && abs($width / $height - $realWidth / $realHeight) / ($realWidth / $realHeight) <= 0.03;
+    }
+
+    /**
      * @return array{path: string, fragment: string}|null null when it is not a link to our assets
      */
-    protected function ownAssetLink(string $value): ?array
+    public function ownAssetLink(string $value): ?array
     {
         $url = trim(html_entity_decode($value, ENT_QUOTES | ENT_HTML5));
         if (! preg_match('~^(?:(?:https?:)?//(?<host>[^/?#]+))?/?assets/(?<path>[^?#]+)(?:\?[^#]*)?(?<fragment>#.*)?$~is', $url, $found)) {
@@ -201,6 +272,12 @@ class PathLinkConverter
 
         foreach (DB::query('SELECT "FileFilename" FROM "' . $table . '" WHERE "FileFilename" <> \'\'') as $row) {
             $this->recorded[(string) $row['FileFilename']] = true;
+        }
+
+        foreach ($this->planned as $id => $path) {
+            $this->published[$path][] = $id;
+            $this->recorded[$path] = true;
+            $this->onDisk[$id] = true;
         }
 
         $this->restricted = array_fill_keys(ViewAccess::singleton()->restrictedIDs(), true);

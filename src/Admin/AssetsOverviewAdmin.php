@@ -1023,7 +1023,23 @@ class AssetsOverviewAdmin extends ModelAdmin
         $file->SourceID = $sourceID;
         FilePublisher::singleton()->saveAndPublish($file, ['SourceID']);
 
-        return $this->json(['ok' => true, 'message' => 'Source saved.']);
+        return $this->json(['ok' => true, 'message' => 'Source saved.', 'cells' => $this->rowCells((int) $file->ID)]);
+    }
+
+    /**
+     * The cells of a row in the list that can change when a setting is saved, so the list can show
+     * them without reloading.
+     *
+     * @return array<string, string> column => HTML
+     */
+    public function rowCells(int $fileID): array
+    {
+        $row = FileDetail::get()->filter('FileID', $fileID)->setUseCache(false)->first();
+
+        return $row instanceof FileDetail ? [
+            'FlagsCell' => (string) $row->getFlagsCell()->getValue(),
+            'StatusCell' => (string) $row->getStatusCell()->getValue(),
+        ] : [];
     }
 
     /**
