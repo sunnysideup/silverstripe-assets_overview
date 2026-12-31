@@ -44,10 +44,12 @@ use SilverStripe\View\Requirements;
 use Sunnysideup\AssetsOverview\Api\AddAndRemoveFromDb;
 use Sunnysideup\AssetsOverview\Api\FileIndexer;
 use Sunnysideup\AssetsOverview\Api\FileMerger;
+use Sunnysideup\AssetsOverview\Api\FilePublisher;
 use Sunnysideup\AssetsOverview\Api\FileScanner;
 use Sunnysideup\AssetsOverview\Api\Preview;
 use Sunnysideup\AssetsOverview\Api\SimilarFinder;
 use Sunnysideup\AssetsOverview\Api\UsageFinder;
+use Sunnysideup\AssetsOverview\Api\ViewAccess;
 use Sunnysideup\AssetsOverview\Model\FileDetail;
 use Sunnysideup\AssetsOverview\Model\FileSource;
 use Sunnysideup\AssetsOverview\Traits\QuarantineActions;
@@ -851,15 +853,14 @@ class AssetsOverviewAdmin extends ModelAdmin
             return $this->notFound();
         }
 
-        $clean = $this->isPublishedAndClean($file);
-
         return $this->html('Move', [
             'File' => $file,
             'ID' => $file->ID,
             'Name' => $file->Name,
             'CanEdit' => $file->canEdit(),
             'CurrentFolder' => $this->folderOf($file),
-            'IsClean' => $clean,
+            'IsPublished' => $file->isPublished(),
+            'IsModified' => $file->isPublished() && $file->isModifiedOnDraft(),
             'PathLinkCount' => $this->countPathLinkOwners($file),
             'FoldersLink' => $this->endpointLink('folders'),
             'SecurityID' => SecurityToken::inst()->getValue(),
@@ -902,9 +903,8 @@ class AssetsOverviewAdmin extends ModelAdmin
     /**
      * Move a file to another folder (or to the top level when FolderID is 0).
      *
-     * A published file with no unpublished changes is moved and published again, and links in text
-     * that use its path are changed to the new path. A file with unpublished changes is only moved
-     * as a draft: the live site keeps using the old place until the file is published.
+     * A published file is moved and published (see FilePublisher), and links in text that use its
+     * path are changed to the new path. A file that was never published stays a draft.
      */
     public function movefile(HTTPRequest $request): HTTPResponse
     {
@@ -931,18 +931,9 @@ class AssetsOverviewAdmin extends ModelAdmin
             return $this->json(['ok' => false, 'message' => 'A file called ' . $file->Name . ' is already in that folder. Merge the two files, or rename one first.'], 400);
         }
 
-        $clean = $this->isPublishedAndClean($file);
-        $oldPath = (string) $file->getFilename();
-        $pathLinks = $clean ? FileMerger::singleton()->pathLinkHits($file) : [];
-
         try {
             $file->ParentID = $folderID;
-            $file->write();
-            if ($clean) {
-                $file->publishSingle();
-            }
-
-            $updated = $pathLinks === [] ? [] : FileMerger::singleton()->rewritePathLinks($file, $oldPath, $pathLinks);
+            $updated = FilePublisher::singleton()->saveAndPublish($file);
         } catch (Throwable $throwable) {
             Injector::inst()->get(LoggerInterface::class)->error('Moving a file failed: ' . $throwable->getMessage(), ['exception' => $throwable]);
 
@@ -952,16 +943,10 @@ class AssetsOverviewAdmin extends ModelAdmin
         FileDetail::invalidate((int) $file->ID, false);
         FileIndexer::singleton()->syncFile($file);
         $message = 'Moved ' . $file->Name . ' to ' . ($folder instanceof Folder ? trim((string) $folder->getFilename(), '/') : 'the top level') . '.';
-        $message .= $clean
-            ? ($updated === [] ? '' : ' Updated ' . count($updated) . ' place(s) that linked to the old path.')
-            : ' It has unpublished changes, so it was only moved as a draft: publish it to move it on the live site (links to its old path will then break).';
+        $message .= $updated === [] ? '' : ' Updated ' . count($updated) . ' place(s) that linked to the old path.';
+        $message .= $file->isPublished() ? '' : ' It is not published, so it is still a draft.';
 
         return $this->json(['ok' => true, 'message' => $message, 'fileID' => (int) $file->ID]);
-    }
-
-    protected function isPublishedAndClean(File $file): bool
-    {
-        return $file->isPublished() && ! $file->isModifiedOnDraft();
     }
 
     /**
@@ -970,8 +955,11 @@ class AssetsOverviewAdmin extends ModelAdmin
     protected function countPathLinkOwners(File $file): int
     {
         $owners = [];
-        foreach (FileMerger::singleton()->pathLinkHits($file) as $hit) {
-            $owners[$hit['class'] . '#' . $hit['id']] = true;
+        $hitsPerPath = $file->isPublished() ? FilePublisher::singleton()->pathLinksBeforeChange($file, true) : [];
+        foreach ($hitsPerPath as $hits) {
+            foreach ($hits as $hit) {
+                $owners[$hit['class'] . '#' . $hit['id']] = true;
+            }
         }
 
         return count($owners);
@@ -1032,13 +1020,8 @@ class AssetsOverviewAdmin extends ModelAdmin
             return $this->json(['ok' => false, 'message' => 'You can not change this file.'], 403);
         }
 
-        $wasClean = $file->isPublished() && ! $file->isModifiedOnDraft();
         $file->SourceID = $sourceID;
-        $file->write();
-        // only the source changed, so keep a published file published
-        if ($wasClean) {
-            $file->publishSingle();
-        }
+        FilePublisher::singleton()->saveAndPublish($file, ['SourceID']);
 
         return $this->json(['ok' => true, 'message' => 'Source saved.']);
     }
@@ -1106,7 +1089,10 @@ class AssetsOverviewAdmin extends ModelAdmin
             ),
             'Last changed' => $this->withAgo((string) $file->LastEdited),
             'Scanned' => $detail instanceof FileDetail && $detail->Scanned ? $this->withAgo((string) $detail->Scanned) : 'Not scanned yet',
+            'Who can view it' => ViewAccess::singleton()->describe($file),
         ];
+        // projects can add their own lines (label => value)
+        $this->extend('updateFileInfo', $info, $file);
         $list = ArrayList::create();
         foreach ($info as $label => $value) {
             if ((string) $value !== '') {

@@ -22,6 +22,7 @@ use SilverStripe\Versioned\Versioned;
 use Sunnysideup\AssetsOverview\Admin\AssetsOverviewAdmin;
 use Sunnysideup\AssetsOverview\Api\FileIndexer;
 use Sunnysideup\AssetsOverview\Api\Preview;
+use Sunnysideup\AssetsOverview\Api\ViewAccess;
 use Sunnysideup\AssetsOverview\Filters\IssueFilter;
 use Sunnysideup\YesNoAnyFilter\FixBooleanSearchAsExtension;
 use Throwable;
@@ -168,7 +169,7 @@ class FileDetail extends DataObject implements Flushable
         'HasSource' => ['filter' => 'ExactMatchFilter', 'title' => 'Has a source (where it came from)'],
         'SourceID' => ['filter' => 'ExactMatchFilter', 'title' => 'Which source', 'field' => DropdownField::class],
         'UsageState' => ['filter' => 'ExactMatchFilter', 'title' => 'Used on the website (only files whose usage has been checked)'],
-        'OnlyInOrphans' => ['filter' => 'ExactMatchFilter', 'title' => 'Only used in blocks not on any page (so not really in use)'],
+        'OnlyInOrphans' => ['filter' => 'ExactMatchFilter', 'title' => 'Only on blocks without page (so not really in use)'],
         'HasPathLink' => ['filter' => 'ExactMatchFilter', 'title' => 'Hard-coded link in text (breaks if the file is moved or renamed)'],
         'HasSameName' => ['filter' => 'ExactMatchFilter', 'title' => 'Same file name as another file'],
         'HasDuplicate' => ['filter' => 'ExactMatchFilter', 'title' => 'Has an identical copy (same content)'],
@@ -220,6 +221,7 @@ class FileDetail extends DataObject implements Flushable
         $table = '"' . static::config()->get('table_name') . '".';
         $col = static fn (string $name): string => $table . '"' . $name . '"';
         $issue = static fn (string $group, string $label, string $where): array => ['group' => $group, 'label' => $label, 'where' => $where];
+        $restricted = ViewAccess::singleton()->restrictedIDs();
 
         return [
             'missing' => $issue('Errors', 'Missing from disk', $col('InDatabase') . ' = 1 AND ' . $col('OnDisk') . ' = 0'),
@@ -228,10 +230,12 @@ class FileDetail extends DataObject implements Flushable
             'leftovercopy' => $issue('Errors', 'Resized copy left behind', $col('CopyState') . " = '" . FileIndexer::COPY_LEFTOVER . "'"),
             'liveonly' => $issue('Status', 'Live site only', $col('Status') . " = '" . FileIndexer::STATUS_LIVE_ONLY . "'"),
             'unpublished' => $issue('Status', 'Not published', $col('Status') . " IN ('draft', 'modified')"),
+            'restricted' => $issue('Status', 'Restricted access', $restricted === [] ? '1 = 0' : $col('FileID') . ' IN (' . implode(',', $restricted) . ')')
+                + ['hint' => 'Only logged in people, or chosen groups or users, can view it'],
             // only a file in the database can be given a source
             'nosource' => $issue('Status', 'No Source', $col('FileID') . ' > 0 AND ' . $col('HasSource') . ' = 0'),
             'unused' => $issue('Usage', 'Not used', $col('UsageState') . " = 'unused' AND " . $col('OnlyInOrphans') . ' = 0'),
-            'orphaned' => $issue('Usage', 'Only in blocks on no page', $col('OnlyInOrphans') . ' = 1'),
+            'orphaned' => $issue('Usage', 'Only on blocks without page', $col('OnlyInOrphans') . ' = 1'),
             'pathlink' => $issue('Usage', 'Hard-coded link', $col('HasPathLink') . ' = 1'),
             'identical' => $issue('Doubles', 'Identical copy', $col('HasDuplicate') . ' = 1'),
             'lookalike' => $issue('Doubles', 'Looks the same', $col('HasLookalike') . ' = 1'),
@@ -402,7 +406,7 @@ class FileDetail extends DataObject implements Flushable
         }
 
         if ($this->OnlyInOrphans) {
-            $add('font-icon-link-broken', 'ao-icon--orphan', 'Only used in blocks that are not on any page, so not really in use');
+            $add('font-icon-link-broken', 'ao-icon--warn', 'Only used in blocks that are not on any page, so not really in use');
         } elseif ($this->UsageState === 'unused') {
             $add('font-icon-block', 'ao-icon--warn', 'Not used anywhere that we could find');
         } elseif ($this->UsageState === 'used') {
@@ -434,15 +438,16 @@ class FileDetail extends DataObject implements Flushable
         }
 
         if (max((int) $this->Width, (int) $this->Height) >= (int) $config->get('warn_dimension')) {
-            $add('font-icon-icon-enlarge', 'ao-icon--dimension', 'Very large image (' . $this->Width . ' x ' . $this->Height . ' pixels)');
+            $add('font-icon-icon-enlarge', 'ao-icon--warn', 'Very large image (' . $this->Width . ' x ' . $this->Height . ' pixels)');
         }
 
         if ($this->InDatabase && $this->Status !== 'published' && $this->Status !== '') {
-            $add('font-icon-eye-with-line', 'ao-icon--muted', $this->getStatusLabel());
+            $colour = $this->Status === 'draft' ? 'ao-icon--warn' : 'ao-icon--bad';
+            $add('font-icon-eye-with-line', $colour, $this->getStatusLabel());
         }
 
         if ($this->HasSource) {
-            $add('font-icon-flag', 'ao-icon--muted', 'Source: ' . $this->Source()->Title);
+            $add('font-icon-flag', 'ao-icon--ok', 'Source: ' . $this->Source()->Title);
         }
 
         return $this->html('<span class="ao-icons">' . implode('', $icons) . '</span>');

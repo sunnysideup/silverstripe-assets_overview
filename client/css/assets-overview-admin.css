@@ -35,7 +35,7 @@
 .ao-lock { position: relative; top: 1px; margin-right: 0.3rem; color: #667; }
 .ao-path { display: block; color: #667; font-size: 0.75em; overflow-wrap: anywhere; }
 .ao-size { display: block; }
-.ao-size--warn { color: #9a6700; font-weight: 600; }
+.ao-size--warn { color: #b45309; font-weight: 600; }
 .ao-size--bad { color: #b3261e; font-weight: 700; }
 .ao-dims { display: block; color: #667; }
 .ao-swatch { display: inline-block; width: 1.4rem; height: 1.4rem; border: 1px solid #aab; border-radius: 3px; vertical-align: middle; }
@@ -44,11 +44,8 @@
 .ao-icon { display: inline-flex; align-items: center; gap: 0.15rem; font-size: 1.05em; }
 .ao-icon__count { font-size: 0.7em; font-weight: 700; }
 .ao-icon--ok { color: #2a7a3b; }
-.ao-icon--warn { color: #9a6700; }
+.ao-icon--warn { color: #b45309; }
 .ao-icon--bad { color: #b3261e; }
-.ao-icon--muted { color: #778; }
-.ao-icon--orphan { color: #7b3fa0; }
-.ao-icon--dimension { color: #0b6e8a; }
 .ao-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 /* the CMS has no badge for a published record: same look as its Draft / Modified badge (versioned-admin), in the CMS's "live" green */

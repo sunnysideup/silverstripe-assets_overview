@@ -2,16 +2,19 @@
     <h3>Move $Name to another folder</h3>
     <% if $CanEdit %>
         <p>Now in: <strong>$CurrentFolder</strong></p>
-        <% if $IsClean %>
-            <p>The file is published, so it is moved and published again straight away.
+        <% if $IsPublished %>
+            <p>The file is published, so it is moved and published straight away.
                 <% if $PathLinkCount %>
                     <strong>$PathLinkCount</strong> place(s) link to it by its path (a hard-coded link in text): those links are changed to the new path.
                 <% else %>
                     No text links to it by its path. Links that use the file itself (images and files added in the editor) keep working.
                 <% end_if %>
             </p>
+            <% if $IsModified %>
+                <p class="ao-warn">This file has unpublished changes. They are published too.</p>
+            <% end_if %>
         <% else %>
-            <p class="ao-warn">This file has unpublished changes (or is a draft). It is only moved as a draft: the live site keeps using the old place until you publish the file, and links to its old path break then.</p>
+            <p>This file is not published, so it stays a draft.</p>
         <% end_if %>
 
         <fieldset>

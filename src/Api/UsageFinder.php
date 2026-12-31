@@ -291,6 +291,16 @@ class UsageFinder
     }
 
     /**
+     * Every HTML field that can link to a file.
+     *
+     * @return array<int, array{class: string, column: string, tables: array<string, string>}>
+     */
+    public function htmlFieldTargets(): array
+    {
+        return $this->htmlTargets();
+    }
+
+    /**
      * Every has_one / many_many from any DataObject to a File.
      *
      * @return array<int, array<string, mixed>>
