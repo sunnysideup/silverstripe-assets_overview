@@ -367,12 +367,7 @@ class FileMerger
         $this->extend('updateMergedFile', $remove, $keep);
 
         if ($remove->SourceID && ! $keep->SourceID) {
-            $keep->SourceID = $remove->SourceID;
-            $wasClean = $keep->isPublished() && ! $keep->isModifiedOnDraft();
-            $keep->write();
-            if ($wasClean) {
-                $keep->publishSingle();
-            }
+            FilePublisher::singleton()->writeColumns($keep, ['SourceID' => (int) $remove->SourceID]);
         }
     }
 

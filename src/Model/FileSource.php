@@ -25,6 +25,7 @@ use SilverStripe\Forms\GridField\GridFieldToolbarHeader;
 use SilverStripe\ORM\DataObject;
 use SilverStripe\ORM\Queries\SQLUpdate;
 use Sunnysideup\AssetsOverview\Admin\AssetsOverviewAdmin;
+use Sunnysideup\AssetsOverview\Api\SourceFilesList;
 
 /**
  * Where a file came from (e.g. a stock photo site). Linked from File.SourceID.
@@ -169,7 +170,7 @@ class FileSource extends DataObject
 
         $fields->addFieldToTab(
             'Root.Main',
-            GridField::create('Files', 'Files with this source', $this->Files(), $config)
+            GridField::create('Files', 'Files with this source', SourceFilesList::create(File::class, 'SourceID')->forForeignID($this->ID), $config)
                 ->setDescription('Upload new files in the Files section, then find them here to link them. Removing a file from this list only clears its source.')
         );
 

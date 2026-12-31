@@ -7,6 +7,7 @@ namespace Sunnysideup\AssetsOverview\Api;
 use SilverStripe\Assets\File;
 use SilverStripe\Core\Injector\Injectable;
 use SilverStripe\ORM\DataObject;
+use SilverStripe\ORM\FieldType\DBDatetime;
 use SilverStripe\ORM\Queries\SQLUpdate;
 use SilverStripe\Versioned\Versioned;
 
@@ -28,20 +29,12 @@ class FilePublisher
      * an old path are changed to the new one.
      *
      * @param File $file with the change set on it, not written yet
-     * @param string[] $columns columns of the File table that changed, when nothing else did
      * @return string[] what else was updated
      */
-    public function saveAndPublish(File $file, array $columns = []): array
+    public function saveAndPublish(File $file): array
     {
         if (! $file->isPublished()) {
             $file->write();
-
-            return [];
-        }
-
-        if ($columns !== [] && $file->isModifiedOnDraft()) {
-            $file->write();
-            $this->copyToLive($file, $columns);
 
             return [];
         }
@@ -61,21 +54,34 @@ class FilePublisher
     }
 
     /**
-     * Straight into the live table: publishing would take the other waiting changes with it.
+     * Set columns of a file in draft and published at once, straight in the tables.
      *
-     * @param string[] $columns
+     * Not a save on purpose: saving also moves a file whose stored path does not match its folder,
+     * and links to its old address from other sites then stop working. Nothing else that is waiting
+     * gets published, and no new version is made.
+     *
+     * @param array<string, int|string> $values column of the File table => value
      */
-    protected function copyToLive(File $file, array $columns): void
+    public function writeColumns(File $file, array $values): void
     {
         $assignments = [];
-        foreach ($columns as $column) {
-            $assignments['"' . $column . '"'] = $file->getField($column);
+        foreach ($values + ['LastEdited' => DBDatetime::now()->Rfc2822()] as $column => $value) {
+            $assignments['"' . $column . '"'] = $value;
         }
 
-        SQLUpdate::create('"' . DataObject::getSchema()->tableName(File::class) . '_Live"')
-            ->setAssignments($assignments)
-            ->addWhere(['"ID" = ?' => (int) $file->ID])
-            ->execute();
+        $table = DataObject::getSchema()->tableName(File::class);
+        foreach ([$table, $table . '_Live'] as $target) {
+            SQLUpdate::create('"' . $target . '"')
+                ->setAssignments($assignments)
+                ->addWhere(['"ID" = ?' => (int) $file->ID])
+                ->execute();
+        }
+
+        foreach ($values as $column => $value) {
+            $file->setField($column, $value);
+        }
+
+        FileIndexer::singleton()->syncFile($file);
     }
 
     /**

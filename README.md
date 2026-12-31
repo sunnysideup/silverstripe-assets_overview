@@ -95,7 +95,12 @@ Records that no longer exist (e.g. leftover join rows) are ignored. Blocks that 
 
 ### Publishing changes
 
-Changes made in File Review (source, move, and a project's own inline lists that use `FilePublisher`) do not leave files "Modified". A published file with nothing else waiting is saved **and published**. A file that already has unpublished changes gets only the changed setting written straight to its live record (no new version), so the other changes stay waiting. A move can not be done that way: it **publishes everything waiting** on the file (rename, replaced file, permissions). A file that was never published stays a draft, so nothing becomes public by accident. When publishing changes the live path, hard-coded links to the old paths are changed to the new one. The standard Files section still has its own Save and Publish.
+Changes made in File Review do not leave files "Modified".
+
+* **Source** (and a project's own inline lists that use `FilePublisher::writeColumns()`): the columns are written straight to the draft and published tables. This is **not a save on purpose**: saving also moves a file whose stored path does not match its folder, and links to its old address from other sites then stop working. No new version is made and nothing else that is waiting gets published.
+* **Move to another folder:** saves and publishes, which **publishes everything waiting** on the file (rename, replaced file, permissions). Hard-coded links to the old paths are changed to the new one. A file that was never published stays a draft, so nothing becomes public by accident.
+
+The standard Files section still has its own Save and Publish.
 
 ### Hard-coded links
 

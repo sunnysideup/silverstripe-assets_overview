@@ -1035,8 +1035,7 @@ class AssetsOverviewAdmin extends ModelAdmin
             return $this->json(['ok' => false, 'message' => 'You can not change this file.'], 403);
         }
 
-        $file->SourceID = $sourceID;
-        FilePublisher::singleton()->saveAndPublish($file, ['SourceID']);
+        FilePublisher::singleton()->writeColumns($file, ['SourceID' => $sourceID]);
 
         return $this->json(['ok' => true, 'message' => 'Source saved.', 'cells' => $this->rowCells((int) $file->ID)]);
     }
