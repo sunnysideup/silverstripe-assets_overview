@@ -413,27 +413,12 @@ class Quarantine
                 // table and column names come from the database itself
                 $rows = DB::prepared_query('SELECT "' . $column . '" AS "Text" FROM "' . $table . '" WHERE "' . $column . '" LIKE ?', ['%assets%']);
                 foreach ($rows as $row) {
-                    $found[] = HtmlLinkMatcher::path_links_in($this->withoutDeadIDs((string) $row['Text'], $recordIDs));
+                    $found[] = HtmlLinkMatcher::path_links_in(HtmlLinkMatcher::without_dead_ids((string) $row['Text'], $recordIDs));
                 }
             }
         }
 
         return implode("\n", array_unique($found));
-    }
-
-    /**
-     * An [image] or [file_link] whose record was deleted can still show its src, so take the dead
-     * ID out: the address then counts as a link.
-     *
-     * @param array<int, bool> $recordIDs
-     */
-    protected function withoutDeadIDs(string $text, array $recordIDs): string
-    {
-        return (string) preg_replace_callback(
-            '/(\[(?:image|file_link)\b[^\]]*?)\bid\s*=\s*["\']?(\d+)["\']?/i',
-            static fn (array $found): string => isset($recordIDs[(int) $found[2]]) ? $found[0] : $found[1],
-            $text
-        );
     }
 
     protected function isLinked(string $links, string $path): bool

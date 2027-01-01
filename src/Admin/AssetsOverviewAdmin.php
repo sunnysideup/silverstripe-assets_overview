@@ -138,6 +138,7 @@ class AssetsOverviewAdmin extends ModelAdmin
         'alignplan' => 'ADMIN',
         'alignrestore' => 'ADMIN',
         'alignlinks' => 'ADMIN',
+        'alignrecords' => 'ADMIN',
         'restorerecord' => 'ADMIN',
         // these also need the default admin, see QuarantineActions
         'quarantineplan' => 'ADMIN',
@@ -179,6 +180,7 @@ class AssetsOverviewAdmin extends ModelAdmin
         'alignplan' => 'alignplan',
         'alignrestore' => 'alignrestore',
         'alignlinks' => 'alignlinks',
+        'alignrecords' => 'alignrecords',
         'restorerecord' => 'restorerecord',
         'quarantineplan' => 'quarantineplan',
         'quarantinestart' => 'quarantinestart',

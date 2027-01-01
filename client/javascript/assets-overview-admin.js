@@ -350,7 +350,7 @@
             await showAlignPlan();
             return;
         }
-        if (['mergefiles', 'movefile', 'alignlinks', 'quarantinerestore', 'quarantinedelete'].includes(form.dataset.aoPost)) {
+        if (['mergefiles', 'movefile', 'alignlinks', 'alignrecords', 'quarantinerestore', 'quarantinedelete'].includes(form.dataset.aoPost)) {
             reloadOnClose = true;
         } else if (result.id) {
             removeRowOfFile(result.id);

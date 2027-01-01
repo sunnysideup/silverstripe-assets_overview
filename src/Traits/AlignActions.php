@@ -12,6 +12,7 @@ use SilverStripe\Model\ArrayData;
 use SilverStripe\Model\List\ArrayList;
 use SilverStripe\Security\SecurityToken;
 use Sunnysideup\AssetsOverview\Api\PathLinkConverter;
+use Sunnysideup\AssetsOverview\Api\RecordAligner;
 use Sunnysideup\AssetsOverview\Api\RecordRestorer;
 
 /**
@@ -44,6 +45,8 @@ trait AlignActions
         // records come first: until then the links can not be worked out
         $report = $restore['restore'] === [] ? $converter->run(false) : null;
 
+        $records = $file ? null : RecordAligner::singleton()->plan();
+
         return $this->html('Align', [
             'FileName' => $file ? (string) $file->Name : '',
             'FileID' => $file ? (int) $file->ID : 0,
@@ -55,6 +58,13 @@ trait AlignActions
             'Images' => $report['images'] ?? 0,
             'Records' => count($report['records'] ?? []),
             'LinkSkipped' => $this->alignGroups($report['skipped'] ?? []),
+            'MoveCount' => count($records['move'] ?? []),
+            'CopyCount' => count($records['copy'] ?? []),
+            'PublishCount' => count($records['publish'] ?? []),
+            'RemoveCount' => count($records['remove'] ?? []),
+            'AddCount' => count($records['add'] ?? []),
+            'RecordChanges' => count($records['move'] ?? []) + count($records['copy'] ?? []) + count($records['publish'] ?? []) + count($records['remove'] ?? []) + count($records['add'] ?? []),
+            'RecordSkipped' => $this->alignGroups($records['skipped'] ?? []),
             'SecurityID' => SecurityToken::inst()->getValue(),
         ]);
     }
@@ -92,6 +102,23 @@ trait AlignActions
         $report = $converter->run(true);
 
         return $this->json(['ok' => true, 'message' => 'Changed ' . $report['links'] . ' link(s) and ' . $report['images'] . ' image(s).']);
+    }
+
+    /**
+     * Make the records agree with the files on disk, without changing any address.
+     */
+    public function alignrecords(HTTPRequest $request): HTTPResponse
+    {
+        if (! $this->postIsAllowed($request) || ! $request->postVar('Confirmed') || ! File::singleton()->canCreate()) {
+            return $this->alignRefused();
+        }
+
+        $this->alignLimits();
+        $aligner = RecordAligner::singleton();
+        $plan = $aligner->plan();
+        $aligner->apply($plan);
+
+        return $this->json(['ok' => true, 'message' => 'Fixed ' . (count($plan['move']) + count($plan['copy']) + count($plan['publish']) + count($plan['remove']) + count($plan['add'])) . ' record(s) and file(s).']);
     }
 
     /**

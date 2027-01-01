@@ -102,6 +102,20 @@ Changes made in File Review do not leave files "Modified".
 
 The standard Files section still has its own Save and Publish.
 
+### File names that a save would change
+
+Silverstripe cleans a file's name on every save, so saving an older file such as `māori.pdf` renames it and its old address stops working. To keep existing names (new uploads are still cleaned):
+
+```yml
+SilverStripe\Core\Injector\Injector:
+  SilverStripe\Assets\FileNameFilter:
+    class: Sunnysideup\AssetsOverview\Api\KeepExistingNamesFilter
+```
+
+### Where a file counts as used
+
+`UsageFinder` searches has_one / many_many relations, every HTML field and the fields in `extra_fields` (e.g. URL or JSON fields of your own), in draft and live, also when an address is URL encoded. A block that no page owns counts as not in use, unless a virtual (reused) block shows it on a page. Results are stored: editing a page does not clear them. Delete and merge always search again. For an up to date list, run `sake tasks:assets-overview-scan-files --refresh-usage` from a nightly cron job.
+
 ### Hard-coded links
 
 Turns `<a href="/assets/...">` into `<a href="[file_link,id=..]">` in every HTML field. **Back up the database first:** the text is written straight to the draft and live tables, each on their own, so nothing is published, no record becomes "Modified", and there is no new version to roll back to. Only addresses that belong to exactly one published file, on disk, that anyone can view are changed. Resized copies, unknown addresses and restricted files are reported and left alone. Add old domains of the site to `Sunnysideup\AssetsOverview\Api\PathLinkConverter.own_hosts`. A project can wrap the task in an atomic migration so it runs on release.
@@ -118,7 +132,8 @@ sake tasks:assets-overview-align --apply
 Back up the database first. In this order:
 
 1. **Restore records** (`RecordRestorer`): a file that page text still uses, that is on disk and public, but whose record was deleted, gets its record back with the same ID (from the version history), published. No file is moved or changed.
-2. **ID links and images** (`PathLinkConverter`): see below. An `<img>` becomes an `[image]` only when it will look the same (standard attributes, a width, the same shape as the picture).
+2. **Match records with the files on disk** (`RecordAligner`), without changing any address: a record listed in another folder (or with another name) than where its file is gets corrected (otherwise the next save moves the file and its old address stops working), a missing file with an identical copy on disk is copied back, a published file that anyone may view but that is still protected is made public, empty records (no file, not used) are archived, and a file on disk without a record gets one (published when anyone can open it already, otherwise a draft; only rows are written, so nothing moves; older versions of a file that has a record are left alone).
+3. **ID links and images** (`PathLinkConverter`): see below. An `<img>` becomes an `[image]` only when it will look the same (standard attributes, a width, the same shape as the picture).
 
 Safe to run again. What can not be done is listed (e.g. the file is no longer on disk).
 

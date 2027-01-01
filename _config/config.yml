@@ -57,4 +57,8 @@ Sunnysideup\AssetsOverview\Api\UsageFinder:
   html_field_types:
     - SilverStripe\ORM\FieldType\DBHTMLText
     - SilverStripe\ORM\FieldType\DBHTMLVarchar
+  # other fields that can hold an address of a file (searched for uses, never rewritten by "Use ID links")
+  extra_fields:
+    SilverStripe\LinkField\Models\ExternalLink:
+      - ExternalUrl
   max_items_per_file: 100

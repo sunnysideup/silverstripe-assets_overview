@@ -38,6 +38,33 @@ class HtmlLinkMatcherTest extends TestCase
         $this->assertTrue($matcher->matchesPath('[file_link,id=12] <a href="/assets/Uploads/photo.jpg">x</a>'));
     }
 
+    public function testMatchesEncodedAddresses(): void
+    {
+        $matcher = new HtmlLinkMatcher(5, 'whānau guide.png');
+
+        $this->assertTrue($matcher->matches('<img src="/assets/wh%C4%81nau%20guide.png">'));
+        $this->assertTrue($matcher->matches('<img src="/assets/wh&#257;nau guide.png">'));
+        $this->assertTrue($matcher->matches('{"html":"<img src=\\"https:\\/\\/example.com\\/assets\\/wh\\u0101nau guide.png\\">"}'));
+        $this->assertSame('<img src="/assets/new.png">', $matcher->replaceWith('<img src="/assets/wh%C4%81nau%20guide.png">', 6, 'new.png'));
+        $this->assertFalse($matcher->matches('<img src="/assets/whanau%20guide.png">'));
+    }
+
+    public function testSrcOfAnotherFilesShortcodeIsNotAUse(): void
+    {
+        $matcher = new HtmlLinkMatcher(12, 'photo.jpg');
+
+        $this->assertFalse($matcher->matches('[image src="/assets/photo.jpg" id="99" width="5"]'));
+    }
+
+    public function testSrcOfADeletedRecordIsAUse(): void
+    {
+        $matcher = new HtmlLinkMatcher(12, 'photo.jpg');
+        $html = '[image src="/assets/photo.jpg" id="99" width="5"]';
+
+        $this->assertTrue($matcher->matches(HtmlLinkMatcher::without_dead_ids($html, [12 => true])));
+        $this->assertFalse($matcher->matches(HtmlLinkMatcher::without_dead_ids($html, [99 => true])));
+    }
+
     public function testRootFilesNeedAssetsInThePath(): void
     {
         $matcher = new HtmlLinkMatcher(7, 'logo.png');

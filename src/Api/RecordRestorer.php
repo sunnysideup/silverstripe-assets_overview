@@ -13,6 +13,7 @@ use SilverStripe\ORM\DB;
 use SilverStripe\ORM\FieldType\DBDatetime;
 use SilverStripe\ORM\Queries\SQLDelete;
 use SilverStripe\ORM\Queries\SQLInsert;
+use SilverStripe\ORM\Queries\SQLUpdate;
 use SilverStripe\Security\InheritedPermissions;
 use Sunnysideup\AssetsOverview\Model\FileDetail;
 
@@ -90,7 +91,7 @@ class RecordRestorer
     {
         $done = 0;
         foreach ($restore as $id => $item) {
-            $folderID = dirname($item['path']) === '.' ? 0 : (int) Folder::find_or_make(dirname($item['path']))->ID;
+            $folderID = $this->folderID(dirname($item['path']) === '.' ? '' : dirname($item['path']));
             DB::get_conn()->withTransaction(function () use ($id, $item, $folderID): void {
                 $this->restore($id, $item['path'], $item['version'], $folderID);
             });
@@ -104,6 +105,39 @@ class RecordRestorer
         }
 
         return $done;
+    }
+
+    /**
+     * The folder for a path, made with exactly the names on disk: Folder::find_or_make() cleans them
+     * up ("My Images" becomes "My-Images"), and saving a file in such a folder would then move it.
+     */
+    public function folderID(string $path): int
+    {
+        $folderClasses = ClassInfo::subclassesFor(Folder::class);
+        $parentID = 0;
+        foreach ($path === '' ? [] : explode('/', $path) as $name) {
+            $id = 0;
+            foreach (DB::prepared_query('SELECT "ID", "Name", "ClassName" FROM "File" WHERE "ParentID" = ? AND "Name" = ?', [$parentID, $name]) as $row) {
+                // compared again here: the database sees "māori" and "maori" as the same name
+                if ($row['Name'] === $name && in_array($row['ClassName'], $folderClasses, true)) {
+                    $id = (int) $row['ID'];
+                }
+            }
+
+            if ($id === 0) {
+                $folder = Folder::create();
+                $folder->ParentID = $parentID;
+                $folder->Name = $name;
+                $id = (int) $folder->write();
+                foreach (['File', 'File_Live'] as $table) {
+                    SQLUpdate::create('"' . $table . '"')->setAssignments(['"Name"' => $name])->addWhere(['"ID" = ?' => $id])->execute();
+                }
+            }
+
+            $parentID = $id;
+        }
+
+        return $parentID;
     }
 
     protected function lastIDFor(string $path): int
@@ -236,7 +270,7 @@ class RecordRestorer
     /**
      * @return array{0: array<string, true>, 1: array<int, true>} asset paths and file IDs that page text uses
      */
-    protected function referencedInText(): array
+    public function referencedInText(): array
     {
         $paths = $ids = [];
         foreach (UsageFinder::singleton()->htmlFieldTargets() as $target) {

@@ -24,6 +24,7 @@ use Throwable;
  *
  *  1. has_one and many_many relations to File / Image (draft and live)
  *  2. shortcodes and hard-coded /assets/ links in every HTML field (draft and live)
+ *  3. the same in the other fields named in the extra_fields config (URL fields, JSON)
  *
  * Results are kept in FileDetail until the file changes or a flush happens, so only
  * files we have not looked at yet cost anything. Look up a handful of files at a time.
@@ -36,6 +37,14 @@ class UsageFinder
     private static array $excluded_classes = [];
 
     private static array $html_field_types = [];
+
+    /**
+     * Class => other fields that can hold an address of a file. Searched only: the addresses in
+     * them are never turned into ID links.
+     *
+     * @var array<string, string[]>
+     */
+    private static array $extra_fields = [];
 
     private static int $max_items_per_file = 100;
 
@@ -236,8 +245,12 @@ class UsageFinder
     protected function findInHtml(array $matchers, array &$hits): void
     {
         $patterns = HtmlLinkMatcher::like_patterns();
+        $recordIDs = array_flip(array_map('intval', array_merge(
+            DB::query('SELECT "ID" FROM "File"')->column(),
+            DB::query('SELECT "ID" FROM "File_Live"')->column()
+        )));
 
-        foreach ($this->htmlTargets() as $target) {
+        foreach ([...$this->htmlTargets(), ...$this->extraTargets()] as $target) {
             $where = implode(' OR ', array_fill(0, count($patterns), '"' . $target['column'] . '" LIKE ?'));
             foreach ($target['tables'] as $table => $stage) {
                 $rows = $this->runQuery(
@@ -245,8 +258,9 @@ class UsageFinder
                     $patterns
                 );
                 foreach ($rows as $row) {
+                    $html = HtmlLinkMatcher::without_dead_ids((string) $row['Html'], $recordIDs);
                     foreach ($matchers as $fileID => $matcher) {
-                        if ($matcher->matches((string) $row['Html'])) {
+                        if ($matcher->matches($html)) {
                             $this->addHit($hits, $fileID, [
                                 'kind' => 'html',
                                 'class' => $target['class'],
@@ -256,7 +270,7 @@ class UsageFinder
                                 'relation' => $target['column'],
                                 'id' => (int) $row['ID'],
                                 'stage' => $stage,
-                                'path' => $matcher->matchesPath((string) $row['Html']),
+                                'path' => $matcher->matchesPath($html),
                             ]);
                         }
                     }
@@ -298,6 +312,22 @@ class UsageFinder
     public function htmlFieldTargets(): array
     {
         return $this->htmlTargets();
+    }
+
+    /**
+     * Which of these files a has_one or many_many points at.
+     *
+     * @param int[] $ids
+     * @return int[]
+     */
+    public function attachedIDs(array $ids): array
+    {
+        $hits = array_fill_keys($ids, []);
+        if ($ids !== []) {
+            $this->findInRelations($ids, $hits);
+        }
+
+        return array_keys(array_filter($hits));
     }
 
     /**
@@ -405,6 +435,29 @@ class UsageFinder
     }
 
     /**
+     * The fields from extra_fields, in the same shape as htmlTargets().
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    protected function extraTargets(): array
+    {
+        $schema = DataObject::getSchema();
+        $targets = [];
+        foreach ((array) $this->config()->get('extra_fields') as $class => $fields) {
+            // e.g. a module that is not installed
+            if (! class_exists($class) || ! ClassInfo::hasTable($schema->tableName($class))) {
+                continue;
+            }
+
+            foreach ((array) $fields as $name) {
+                $targets[] = ['class' => $class, 'column' => $name, 'tables' => $this->stageTables($schema->tableName($class))];
+            }
+        }
+
+        return $targets;
+    }
+
+    /**
      * @param string[] $htmlTypes
      */
     protected function isHtmlField(mixed $field, array $htmlTypes): bool
@@ -490,6 +543,7 @@ class UsageFinder
             $ancestor = $record;
             $page = null;
             $linkFrom = '';
+            $chain = [$record];
             for ($depth = 0; $depth < 4; ++$depth) {
                 $parent = $this->parentOf($ancestor);
                 if (! $parent) {
@@ -497,6 +551,7 @@ class UsageFinder
                 }
 
                 $page = $parent;
+                $chain[] = $parent;
                 $linkFrom = $linkFrom ?: $this->editLinkOf($parent);
                 if ($parent instanceof SiteTree) {
                     break;
@@ -506,7 +561,12 @@ class UsageFinder
             }
 
             // a block (or an item of a block) that no page owns: the file is only "used" by something nobody can see
-            if (! $page instanceof SiteTree && ($record->hasMethod('getPage') || ($page && $page->hasMethod('getPage')))) {
+            $isLooseBlock = ! $page instanceof SiteTree && ($record->hasMethod('getPage') || ($page && $page->hasMethod('getPage')));
+            $shownOn = $isLooseBlock ? $this->pageShowing($chain) : null;
+            if ($shownOn) {
+                $details['page'] = ['title' => trim((string) $shownOn->getTitle()), 'link' => $this->editLinkOf($shownOn)];
+                $details['link'] = $details['link'] ?: $linkFrom;
+            } elseif ($isLooseBlock) {
                 $details['page'] = ['title' => 'No page found (orphaned block)', 'link' => ''];
                 $details['orphan'] = true;
                 $details['link'] = $details['link'] ?: $linkFrom;
@@ -524,6 +584,37 @@ class UsageFinder
         $details['title'] = $details['title'] !== '' ? $details['title'] : '(no title)';
 
         return $details;
+    }
+
+    /**
+     * A block without a page of its own can still be shown: by a virtual ("reused") copy of it on
+     * another page, or by a published page that the draft no longer has.
+     *
+     * @param DataObject[] $records the record and what it belongs to
+     */
+    protected function pageShowing(array $records): ?SiteTree
+    {
+        foreach ([Versioned::LIVE, Versioned::DRAFT] as $stage) {
+            $found = Versioned::withVersionedMode(static function () use ($records, $stage): ?SiteTree {
+                Versioned::set_stage($stage);
+                foreach ($records as $record) {
+                    $blocks = $record->hasMethod('getVirtualElements') ? [$record, ...$record->getVirtualElements()->toArray()] : [$record];
+                    foreach ($blocks as $block) {
+                        $page = $block->hasMethod('getPage') ? $block->getPage() : null;
+                        if ($page instanceof SiteTree) {
+                            return $page;
+                        }
+                    }
+                }
+
+                return null;
+            });
+            if ($found) {
+                return $found;
+            }
+        }
+
+        return null;
     }
 
     /**

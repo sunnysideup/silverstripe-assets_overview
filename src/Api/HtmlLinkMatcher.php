@@ -49,12 +49,12 @@ class HtmlLinkMatcher
     public function matches(string $html): bool
     {
         // quick checks first: most text mentions neither this ID nor this file name
-        if (! str_contains($html, (string) $this->id) && stripos($html, pathinfo($this->path, PATHINFO_FILENAME)) === false) {
+        $name = pathinfo($this->path, PATHINFO_FILENAME);
+        if (! str_contains($html, (string) $this->id) && stripos($html, $name) === false && stripos(self::decoded($html), $name) === false) {
             return false;
         }
 
-        return preg_match($this->shortcodeRegex($this->id), $html) === 1
-            || preg_match($this->pathRegex(), $html) === 1;
+        return preg_match($this->shortcodeRegex($this->id), $html) === 1 || $this->matchesPath($html);
     }
 
     /**
@@ -64,7 +64,35 @@ class HtmlLinkMatcher
     public function matchesPath(string $html): bool
     {
         // the editor's own [image src="..." id="12"] is an ID link: its src is not what gets used
-        return preg_match($this->pathRegex(), self::without_id_shortcodes($html)) === 1;
+        $text = self::without_id_shortcodes($html);
+
+        // as typed, and the way a browser reads it
+        return preg_match($this->pathRegex(), $text) === 1 || preg_match($this->pathRegex(), self::decoded($text)) === 1;
+    }
+
+    /**
+     * A text with JSON escapes, HTML entities and URL encoding undone: "wh%C4%81nau" is "whānau".
+     */
+    public static function decoded(string $text): string
+    {
+        // the same text is checked against many files in a row
+        static $last = null;
+        static $result = '';
+        if ($text !== $last) {
+            $last = $text;
+            $result = $text;
+            if (strpbrk($text, '%&\\') !== false) {
+                $result = preg_replace_callback(
+                    '/\\\\+u([0-9a-f]{4})/i',
+                    static fn (array $found): string => (string) mb_chr((int) hexdec($found[1]), 'UTF-8'),
+                    $text
+                ) ?? $text;
+                $result = preg_replace('#\\\\+/#', '/', $result) ?? $result;
+                $result = rawurldecode(html_entity_decode($result, ENT_QUOTES | ENT_HTML5));
+            }
+        }
+
+        return $result;
     }
 
     /**
@@ -73,16 +101,25 @@ class HtmlLinkMatcher
      */
     public static function path_links_in(string $text): string
     {
-        $text = preg_replace_callback(
-            '/\\\\+u([0-9a-f]{4})/i',
-            static fn (array $found): string => (string) mb_chr((int) hexdec($found[1]), 'UTF-8'),
-            $text
-        ) ?? $text;
-        $text = preg_replace('#\\\\+/#', '/', $text) ?? $text;
-        $text = self::without_id_shortcodes(html_entity_decode(rawurldecode($text), ENT_QUOTES | ENT_HTML5));
+        $text = self::without_id_shortcodes(self::decoded($text));
         preg_match_all('#assets/[^"<>\r\n]*#i', $text, $found);
 
         return implode("\n", $found[0]);
+    }
+
+    /**
+     * An [image] or [file_link] whose record was deleted can still show its src, so take the dead
+     * ID out: the address then counts as a link.
+     *
+     * @param array<int, mixed> $recordIDs keyed by the ID of every file record
+     */
+    public static function without_dead_ids(string $text, array $recordIDs): string
+    {
+        return (string) preg_replace_callback(
+            '/(\[(?:image|file_link)\b[^\]]*?)\bid\s*=\s*["\']?(\d+)["\']?/i',
+            static fn (array $found): string => isset($recordIDs[(int) $found[2]]) ? $found[0] : $found[1],
+            $text
+        );
     }
 
     public static function without_id_shortcodes(string $html): string
@@ -141,11 +178,22 @@ class HtmlLinkMatcher
     protected function pathRegex(): string
     {
         $directory = $this->directory();
-        $prefix = $directory !== '' ? preg_quote($directory, '#') . '/' : 'assets/';
-        $name = preg_quote(pathinfo($this->path, PATHINFO_FILENAME), '#');
+        $prefix = $directory !== '' ? self::as_typed_or_encoded($directory) . '/' : 'assets/';
+        $name = self::as_typed_or_encoded(pathinfo($this->path, PATHINFO_FILENAME));
         $extension = preg_quote(pathinfo($this->path, PATHINFO_EXTENSION), '#');
 
         // not part of a longer word or path (OtherUploads/...), optional hash folder, optional __Variant
         return '#(?<![\w.\-])' . $prefix . '(?:[0-9a-f]{10}/)?' . $name . '(?P<variant>__[A-Za-z0-9_\-]+)?\.' . $extension . '(?![\w\-])#i';
+    }
+
+    /**
+     * A regex for a path as written, or URL encoded (so that replaceWith() finds it in either form).
+     */
+    protected static function as_typed_or_encoded(string $path): string
+    {
+        $encoded = implode('/', array_map('rawurlencode', explode('/', $path)));
+        $quoted = preg_quote($path, '#');
+
+        return $encoded === $path ? $quoted : '(?:' . $quoted . '|' . preg_quote($encoded, '#') . ')';
     }
 }
