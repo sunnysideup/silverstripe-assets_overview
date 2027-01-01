@@ -43,6 +43,28 @@ class FilePublisher
         $file->write();
         $file->publishSingle();
 
+        return $this->rewriteOldLinks($file, $hitsPerPath);
+    }
+
+    /**
+     * Publish what is saved as a draft. Hard-coded links follow when the live path changes.
+     *
+     * @return string[] what else was updated
+     */
+    public function publish(File $file): array
+    {
+        $hitsPerPath = $file->isPublished() ? $this->pathLinksBeforeChange($file, false) : [];
+        $file->publishSingle();
+
+        return $this->rewriteOldLinks($file, $hitsPerPath);
+    }
+
+    /**
+     * @param array<string, array<string, array<string, mixed>>> $hitsPerPath from pathLinksBeforeChange()
+     * @return string[] what was updated
+     */
+    protected function rewriteOldLinks(File $file, array $hitsPerPath): array
+    {
         $log = [];
         foreach ($hitsPerPath as $path => $hits) {
             if ($hits !== [] && $path !== (string) $file->getFilename()) {

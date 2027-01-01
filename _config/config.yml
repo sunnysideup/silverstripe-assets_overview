@@ -39,8 +39,6 @@ Sunnysideup\AssetsOverview\Api\FileIndexer:
   warn_size_bytes: 500000
   bad_size_bytes: 2000000
   huge_size_bytes: 10000000
-  # an image with a longer side than this gets a warning (pixels)
-  warn_dimension: 3000
   # images up to this many bits apart (of 64) look the same. 0 = identical
   similar_distance: 5
 

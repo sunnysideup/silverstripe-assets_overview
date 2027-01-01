@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Sunnysideup\AssetsOverview\Api;
 
+use League\Flysystem\FilesystemException;
 use SilverStripe\Assets\File;
 use SilverStripe\Assets\FileNameFilter;
 use SilverStripe\Assets\Folder;
@@ -34,6 +35,9 @@ class RecordAligner
 {
     use Injectable;
 
+    // a file the current user may not read (e.g. the release runs as another user than the web server)
+    private const UNREADABLE = 'Left as it is: the file can not be read (check its permissions)';
+
     /**
      * @return array{
      *     move: array<int, array{table: string, id: int, path: string}>,
@@ -44,10 +48,22 @@ class RecordAligner
      *     skipped: array<string, string[]>
      * }
      */
-    public function plan(): array
+    public function plan(string $only = ''): array
     {
         $plan = ['move' => [], 'copy' => [], 'publish' => [], 'remove' => [], 'add' => [], 'skipped' => []];
         $rows = $this->rows();
+        if ($only === 'add') {
+            $this->planAdditions($rows, $plan);
+
+            return $plan;
+        }
+
+        if ($only === 'missing') {
+            $this->planListedMissing($rows, $plan);
+
+            return $plan;
+        }
+
         $missing = $this->planCopies($rows, $plan);
         $this->planMoves($rows, $missing, $plan);
         $this->planPublishing($rows, $plan);
@@ -55,6 +71,60 @@ class RecordAligner
         $this->planAdditions($rows, $plan);
 
         return $plan;
+    }
+
+    /**
+     * Only for the files listed as "Missing from disk": copy back, put in the right folder, or
+     * archive an empty record.
+     *
+     * @param array<string, array<int, array<string, mixed>>> $rows
+     * @param array<string, mixed> $plan
+     */
+    protected function planListedMissing(array $rows, array &$plan): void
+    {
+        $ids = FileDetail::get()->where(FileDetail::issues()['missing']['where'])->column('FileID');
+        $listed = array_flip(array_filter(array_map('intval', $ids)));
+        $own = ['File' => array_intersect_key($rows['File'], $listed), 'File_Live' => array_intersect_key($rows['File_Live'], $listed)];
+        $missing = $this->planCopies($own, $plan);
+
+        // all records are needed to see which names are taken
+        $moves = ['move' => [], 'skipped' => []];
+        $this->planMoves($rows, $missing, $moves);
+        $plan['move'] = array_filter($moves['move'], static fn (array $move): bool => isset($listed[$move['id']]));
+        foreach ($moves['skipped'] as $reason => $lines) {
+            $lines = array_intersect_key($lines, $listed);
+            if ($lines !== []) {
+                $plan['skipped'][$reason] = $lines;
+            }
+        }
+
+        $this->planRemovals($own, $plan);
+    }
+
+    /**
+     * A quick look, to know if "Align files" is worth offering: records listed in the wrong place,
+     * published files that visitors can not open, and empty records. plan() takes much longer.
+     * Missing files and files without a record are not looked for: File Review lists those itself.
+     */
+    public function hasRecordsToAlign(): bool
+    {
+        $rows = $this->rows();
+        $plan = ['move' => [], 'skipped' => []];
+        $this->planMoves($rows, [], $plan);
+        if ($plan['move'] !== [] || $this->emptyRecords($rows) !== []) {
+            return true;
+        }
+
+        // no file is read here, so one that can not be read can not break the page
+        $restricted = array_flip(ViewAccess::singleton()->restrictedIDs());
+        foreach ($rows['File_Live'] as $id => $row) {
+            $path = (string) $row['FileFilename'];
+            if (! isset($restricted[$id]) && ! str_contains(basename($path), '__') && $this->isOnlyProtected($path, (string) $row['FileHash'])) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -102,7 +172,14 @@ class RecordAligner
         foreach ($rows as $list) {
             foreach ($list as $id => $row) {
                 $path = (string) $row['FileFilename'];
-                if ($path !== '' && ! $this->isOnDisk($path, (string) $row['FileHash'])) {
+                if ($path === '') {
+                    continue;
+                }
+
+                $onDisk = $this->isOnDisk($path, (string) $row['FileHash']);
+                if ($onDisk === null) {
+                    $plan['skipped'][self::UNREADABLE][$id] = '#' . $id . ': ' . $path;
+                } elseif (! $onDisk) {
                     $missing[$path . '|' . $row['FileHash']] = ['id' => $id, 'path' => $path, 'hash' => (string) $row['FileHash']];
                 }
             }
@@ -120,7 +197,7 @@ class RecordAligner
         foreach ($missing as $key => $file) {
             // the store can not write a name with "__"
             foreach (str_contains(basename($file['path']), '__') ? [] : $onDisk[basename($file['path'])] ?? [] as $diskPath) {
-                if (sha1_file(ASSETS_PATH . '/' . $diskPath) === $file['hash']) {
+                if (is_readable(ASSETS_PATH . '/' . $diskPath) && sha1_file(ASSETS_PATH . '/' . $diskPath) === $file['hash']) {
                     $plan['copy'][] = $file + ['from' => $diskPath];
                     unset($missing[$key]);
 
@@ -235,7 +312,13 @@ class RecordAligner
                 continue;
             }
 
-            if (! isset($copied[$path . '|' . $row['FileHash']]) && $this->store()->getVisibility($path, (string) $row['FileHash']) !== AssetStore::VISIBILITY_PROTECTED) {
+            try {
+                if (! isset($copied[$path . '|' . $row['FileHash']]) && $this->store()->getVisibility($path, (string) $row['FileHash']) !== AssetStore::VISIBILITY_PROTECTED) {
+                    continue;
+                }
+            } catch (FilesystemException) {
+                $plan['skipped'][self::UNREADABLE][$id] = '#' . $id . ': ' . $path;
+
                 continue;
             }
 
@@ -257,13 +340,7 @@ class RecordAligner
      */
     protected function planRemovals(array $rows, array &$plan): void
     {
-        $empty = [];
-        foreach ($rows['File'] as $id => $row) {
-            if (! $this->isFolder($row) && (string) $row['FileFilename'] === '' && (string) ($rows['File_Live'][$id]['FileFilename'] ?? '') === '') {
-                $empty[] = $id;
-            }
-        }
-
+        $empty = $this->emptyRecords($rows);
         if ($empty === []) {
             return;
         }
@@ -277,6 +354,22 @@ class RecordAligner
                 $plan['remove'][] = $id;
             }
         }
+    }
+
+    /**
+     * @param array<string, array<int, array<string, mixed>>> $rows
+     * @return int[] records without any file, draft or published
+     */
+    protected function emptyRecords(array $rows): array
+    {
+        $empty = [];
+        foreach ($rows['File'] as $id => $row) {
+            if (! $this->isFolder($row) && (string) $row['FileFilename'] === '' && (string) ($rows['File_Live'][$id]['FileFilename'] ?? '') === '') {
+                $empty[] = $id;
+            }
+        }
+
+        return $empty;
     }
 
     /**
@@ -308,6 +401,13 @@ class RecordAligner
             $path = (string) $detail->Path;
             $disk = (string) $detail->DiskPath;
             if (! is_file(ASSETS_PATH . '/' . $disk)) {
+                continue;
+            }
+
+            // its content is needed to add a record
+            if (! is_readable(ASSETS_PATH . '/' . $disk)) {
+                $plan['skipped'][self::UNREADABLE][] = $path;
+
                 continue;
             }
 
@@ -447,16 +547,35 @@ class RecordAligner
         return in_array($row['ClassName'], ClassInfo::subclassesFor(Folder::class), true);
     }
 
-    protected function isOnDisk(string $path, string $hash): bool
+    /**
+     * @return bool|null null when the file is there but can not be read
+     */
+    protected function isOnDisk(string $path, string $hash): ?bool
     {
         // "__" marks a resized copy, so for such a name the store would look for another file
         if (! str_contains(basename($path), '__')) {
-            return $this->store()->exists($path, $hash);
+            try {
+                // the store reads the file to check its content
+                return $this->store()->exists($path, $hash);
+            } catch (FilesystemException) {
+                return null;
+            }
         }
 
         $folder = dirname($path) === '.' ? '' : dirname($path) . '/';
 
         return is_file(ASSETS_PATH . '/' . $path) || is_file(ASSETS_PATH . '/.protected/' . $folder . substr($hash, 0, 10) . '/' . basename($path));
+    }
+
+    protected function isOnlyProtected(string $path, string $hash): bool
+    {
+        if ($path === '' || is_file(ASSETS_PATH . '/' . $path)) {
+            return false;
+        }
+
+        $folder = dirname($path) === '.' ? '' : dirname($path) . '/';
+
+        return is_file(ASSETS_PATH . '/.protected/' . $folder . substr($hash, 0, 10) . '/' . basename($path));
     }
 
     protected function draftFile(int $id): ?File

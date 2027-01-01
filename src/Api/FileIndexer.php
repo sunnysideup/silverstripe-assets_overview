@@ -67,11 +67,6 @@ class FileIndexer
     private static int $huge_size_bytes = 10000000;
 
     /**
-     * Images with a longer side than this (pixels) get a warning.
-     */
-    private static int $warn_dimension = 3000;
-
-    /**
      * Images this many bits apart (of 64) look the same. 0 is identical.
      */
     private static int $similar_distance = 5;

@@ -29,6 +29,11 @@ class Quarantine
 
     public const FOLDER = '.protected/_not-in-database';
 
+    // values for plan() and start()
+    public const ONLY_LEFTOVER = 'leftover';
+
+    public const ONLY_NOT_IN_DATABASE = 'notindb';
+
     private const MANIFEST = 'manifest.jsonl';
 
     private const QUEUE = 'queue.json';
@@ -73,7 +78,7 @@ class Quarantine
      * @return array{move: array<string, int>, skipped: array<string, string>, missing: string[], oldVersions: int}
      *         move: path on disk => size; skipped: path => reason
      */
-    public function plan(): array
+    public function plan(string $only = ''): array
     {
         $indexer = FileIndexer::singleton();
         $stats = $indexer->syncDisk();
@@ -81,6 +86,11 @@ class Quarantine
         $wanted = [];
         $skipped = [];
         foreach (FileDetail::get()->filter('FileID', 0) as $row) {
+            // only the files of one list: left-behind resized copies, or the rest
+            if ($only !== '' && ($row->CopyState === FileIndexer::COPY_LEFTOVER) !== ($only === self::ONLY_LEFTOVER)) {
+                continue;
+            }
+
             $path = (string) $row->Path;
             if ($row->InDatabase) {
                 $skipped[$path] = 'Live site only: the website may still use it.';
@@ -152,9 +162,9 @@ class Quarantine
      *
      * @return ?array{batch: string, total: int} null when the batch folder can not be made
      */
-    public function start(): ?array
+    public function start(string $only = ''): ?array
     {
-        $plan = $this->plan();
+        $plan = $this->plan($only);
         $batch = date('Y-m-d-His');
         $directory = $this->root() . '/' . $batch;
         if (! $this->protectRoot() || file_exists($directory) || ! mkdir($directory, 0775)) {

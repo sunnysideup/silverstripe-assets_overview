@@ -39,16 +39,36 @@ trait AlignActions
             }
         }
 
-        $restore = $file ? ['restore' => [], 'skipped' => []] : RecordRestorer::singleton()->plan();
-        $converter = PathLinkConverter::create();
-        $file && $converter->setOnlyFile($file);
-        // records come first: until then the links can not be worked out
-        $report = $restore['restore'] === [] ? $converter->run(false) : null;
+        // from "FIX" on a list: only the steps that list is about
+        $only = $file ? '' : (string) $request->postVar('Only');
+        if (! in_array($only, ['', 'links', 'add', 'missing'], true)) {
+            return $this->notFound();
+        }
 
-        $records = $file ? null : RecordAligner::singleton()->plan();
+        $withLinks = $only === '' || $only === 'links';
+        $restore = $file || ! $withLinks ? ['restore' => [], 'skipped' => []] : RecordRestorer::singleton()->plan();
+        $report = null;
+        // records come first: until then the links can not be worked out
+        if ($withLinks && $restore['restore'] === []) {
+            $converter = PathLinkConverter::create();
+            $file && $converter->setOnlyFile($file);
+            $report = $converter->run(false);
+        }
+
+        $records = $file || $only === 'links' ? null : RecordAligner::singleton()->plan($only);
 
         return $this->html('Align', [
-            'FileName' => $file ? (string) $file->Name : '',
+            'Only' => $only,
+            'Heading' => match (true) {
+                $file !== null => 'Use ID links for ' . $file->Name,
+                $only === 'links' => 'Replace typed file addresses with links that keep working',
+                $only === 'add' => 'Add files that the website does not know about',
+                $only === 'missing' => 'Get missing files back',
+                default => 'Align files',
+            },
+            'ShowTextSteps' => ! $file && $withLinks,
+            'ShowRecordSteps' => $records !== null,
+            'CanMoveInstead' => $only === 'add' && ! empty($records['skipped']) && static::canQuarantine(),
             'FileID' => $file ? (int) $file->ID : 0,
             'RestoreCount' => count($restore['restore']),
             'RestoreFiles' => $this->alignLines(array_column($restore['restore'], 'path')),
@@ -114,8 +134,13 @@ trait AlignActions
         }
 
         $this->alignLimits();
+        $only = (string) $request->postVar('Only');
+        if (! in_array($only, ['', 'add', 'missing'], true)) {
+            return $this->alignRefused();
+        }
+
         $aligner = RecordAligner::singleton();
-        $plan = $aligner->plan();
+        $plan = $aligner->plan($only);
         $aligner->apply($plan);
 
         return $this->json(['ok' => true, 'message' => 'Fixed ' . (count($plan['move']) + count($plan['copy']) + count($plan['publish']) + count($plan['remove']) + count($plan['add'])) . ' record(s) and file(s).']);

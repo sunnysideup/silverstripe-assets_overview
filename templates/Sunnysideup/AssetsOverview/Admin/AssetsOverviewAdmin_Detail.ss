@@ -1,11 +1,12 @@
 <div class="ao-detail" data-ao-id="$ID" data-ao-name="$Name">
     <div class="ao-actions">
-        <% if $PreviewURL %><button type="button" class="btn btn-outline-secondary btn-sm" data-ao-preview="$PreviewURL" data-ao-kind="$PreviewKind" data-ao-name="$Name">Large preview</button><% end_if %>
-        <a class="btn btn-outline-secondary btn-sm" href="$EditLink">Edit in Files</a>
+        <% if $PreviewURL %><button type="button" class="btn btn-outline-secondary btn-sm" data-ao-preview="$PreviewURL" data-ao-kind="$PreviewKind" data-ao-name="$Name">Preview</button><% end_if %>
+        <a class="btn btn-outline-secondary btn-sm" href="$EditLink" target="_blank" rel="noopener">Edit in Files</a>
         <% if $PreviewURL %>
             <a class="btn btn-outline-secondary btn-sm" href="$DownloadLink">Download</a>
-            <button type="button" class="btn btn-outline-secondary btn-sm" data-ao-copy="$PreviewURL">Copy URL</button>
         <% end_if %>
+        <% if $PublicLink %><button type="button" class="btn btn-outline-secondary btn-sm" data-ao-copy="$PublicLink" title="Copy the address of the file on the website">Copy link</button><% end_if %>
+        <button type="button" class="btn btn-outline-secondary btn-sm" data-ao-copy="$ReviewLink" title="Copy the address of this file in File Review, for someone who can open it">Share Review Link</button>
         <button type="button" class="btn btn-outline-secondary btn-sm" data-ao-refresh title="Scan the file again and check where it is used">Refresh details</button>
         <% if $CanEdit %><button type="button" class="btn btn-outline-secondary btn-sm" data-ao-dialog="moveform">Move to another folder</button><% end_if %>
         <% if $CanEdit %><button type="button" class="btn btn-outline-primary btn-sm" data-ao-dialog="mergeform">Merge with another file</button><% end_if %>
@@ -50,7 +51,7 @@
             <% else %>
                 <p class="ao-muted">Not used in any relation, shortcode or link that we could find.</p>
             <% end_if %>
-            <p><small class="ao-muted">Checked $UsageChecked. Kept until the file changes or the site is flushed.</small></p>
+            <p><small class="ao-muted">Checked $UsageChecked. Kept until the file changes.</small></p>
             </div>
         </section>
 

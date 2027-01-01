@@ -7,11 +7,13 @@ namespace Sunnysideup\AssetsOverview\Admin;
 use League\Flysystem\FilesystemException;
 use Override;
 use Psr\Log\LoggerInterface;
+use SilverStripe\Admin\AdminRootController;
 use SilverStripe\Admin\ModelAdmin;
 use SilverStripe\AssetAdmin\Controller\AssetAdmin;
 use SilverStripe\Assets\File;
 use SilverStripe\Assets\Folder;
 use SilverStripe\Assets\Image;
+use SilverStripe\Assets\Storage\AssetStore;
 use SilverStripe\Control\Controller;
 use SilverStripe\Control\HTTPRequest;
 use SilverStripe\Control\HTTPResponse;
@@ -54,6 +56,7 @@ use Sunnysideup\AssetsOverview\Api\ViewAccess;
 use Sunnysideup\AssetsOverview\Model\FileDetail;
 use Sunnysideup\AssetsOverview\Model\FileSource;
 use Sunnysideup\AssetsOverview\Traits\AlignActions;
+use Sunnysideup\AssetsOverview\Traits\FixActions;
 use Sunnysideup\AssetsOverview\Traits\QuarantineActions;
 use Throwable;
 
@@ -70,6 +73,7 @@ use Throwable;
 class AssetsOverviewAdmin extends ModelAdmin
 {
     use AlignActions;
+    use FixActions;
     use QuarantineActions;
 
     /**
@@ -135,11 +139,14 @@ class AssetsOverviewAdmin extends ModelAdmin
         'scanbatch' => 'ADMIN',
         'usagebatch' => 'ADMIN',
         'finishupdate' => 'ADMIN',
+        'cleardetails' => 'ADMIN',
         'alignplan' => 'ADMIN',
         'alignrestore' => 'ADMIN',
         'alignlinks' => 'ADMIN',
         'alignrecords' => 'ADMIN',
         'restorerecord' => 'ADMIN',
+        'fixplan' => 'ADMIN',
+        'fixapply' => 'ADMIN',
         // these also need the default admin, see QuarantineActions
         'quarantineplan' => 'ADMIN',
         'quarantinestart' => 'ADMIN',
@@ -177,11 +184,14 @@ class AssetsOverviewAdmin extends ModelAdmin
         'scanbatch' => 'scanbatch',
         'usagebatch' => 'usagebatch',
         'finishupdate' => 'finishupdate',
+        'cleardetails' => 'cleardetails',
         'alignplan' => 'alignplan',
         'alignrestore' => 'alignrestore',
         'alignlinks' => 'alignlinks',
         'alignrecords' => 'alignrecords',
         'restorerecord' => 'restorerecord',
+        'fixplan' => 'fixplan',
+        'fixapply' => 'fixapply',
         'quarantineplan' => 'quarantineplan',
         'quarantinestart' => 'quarantinestart',
         'quarantinemove' => 'quarantinemove',
@@ -367,6 +377,7 @@ class AssetsOverviewAdmin extends ModelAdmin
         $kind = $row->OnDisk ? Preview::kindFor((string) $row->Extension) : '';
         $indexer = FileIndexer::singleton();
         $record = $row->InDatabase ? $indexer->liveRecordFor((string) $row->Path) : null;
+        $onDisk = $row->OnDisk ? $this->safeDiskPath((string) $row->DiskPath) : null;
         $original = $row->CopyState ? (string) FileIndexer::originalOfCopy((string) $row->Path) : '';
         $copies = ArrayList::create();
         if (! $row->CopyState) {
@@ -385,10 +396,9 @@ class AssetsOverviewAdmin extends ModelAdmin
             'Width x height' => $row->Width ? $row->Width . ' x ' . $row->Height . ' pixels' : '',
             'Resized copy of' => $original,
             'Created' => $record ? $this->withAgo((string) $record['Created']) : '',
-            'File date on disk' => $this->fileDate(
-                $row->OnDisk ? $this->safeDiskPath((string) $row->DiskPath) : null,
-                (string) ($record['Created'] ?? '')
-            ),
+            // with a record there is something to compare with; without one the date is all there is to say
+            'File on disk' => $record ? $this->diskDifference($onDisk, (string) ($record['FileHash'] ?? '')) : '',
+            'File date on disk' => $record ? '' : $this->fileDate($onDisk),
             'Last changed' => $record ? $this->withAgo((string) $record['LastEdited']) : '',
         ] as $label => $value) {
             if ((string) $value !== '') {
@@ -689,8 +699,24 @@ class AssetsOverviewAdmin extends ModelAdmin
         SimilarFinder::reset();
         FileIndexer::singleton()->updateNameAndDuplicateCounts();
         FileIndexer::singleton()->updateLookalikeCounts();
+        FileDetail::mark_updated();
 
         return $this->json(['ok' => true, 'remaining' => 0]);
+    }
+
+    /**
+     * Throw away everything worked out about the files, so the next update starts from scratch.
+     */
+    public function cleardetails(HTTPRequest $request): HTTPResponse
+    {
+        if (! $this->postIsAllowed($request)) {
+            return $this->json(['ok' => false, 'message' => 'Please reload the page and try again (security token).'], 400);
+        }
+
+        FileDetail::clear_all();
+        SimilarFinder::reset();
+
+        return $this->json(['ok' => true]);
     }
 
     protected function diskRowFromRequest(HTTPRequest $request, bool $post = false): ?FileDetail
@@ -1095,10 +1121,28 @@ class AssetsOverviewAdmin extends ModelAdmin
             'CanDelete' => $file->canDelete(),
             'HasPathLinks' => (bool) array_filter($usage['items'], static fn (array $item): bool => str_contains(implode(' ', $item['via']), '(hard-coded link)')),
             'EditLink' => AssetAdmin::singleton()->getFileEditLink($file),
+            // the short address, as people pass it on
+            'ReviewLink' => Controller::join_links(AdminRootController::admin_url(), (string) $this->config()->get('url_segment'), '?FileID=' . (int) $file->ID),
+            'PublicLink' => $this->publicLink($file),
             'DownloadLink' => $this->actionLink('download', (int) $file->ID),
         ] + $this->previewData($file, $detail) + [
             'SecurityID' => SecurityToken::inst()->getValue(),
         ];
+    }
+
+    /**
+     * The address of the file on the website, or an empty string when a visitor can not open it.
+     */
+    protected function publicLink(File $file): string
+    {
+        $live = Versioned::get_by_stage(File::class, Versioned::LIVE)->byID((int) $file->ID);
+
+        try {
+            // false: asking for the address must never give this session access to a protected file
+            return $live instanceof File && $live->getVisibility() === AssetStore::VISIBILITY_PUBLIC ? (string) $live->getURL(false) : '';
+        } catch (FilesystemException) {
+            return '';
+        }
     }
 
     /**
@@ -1108,21 +1152,21 @@ class AssetsOverviewAdmin extends ModelAdmin
     {
         // the source is not shown here: it is set in the main list
         $info = [
-            'File ID' => '#' . (int) $file->ID,
+            'File ID' => (int) $file->ID,
             'Title' => (string) $file->Title,
             'Path' => $this->pathWithBoldName($file),
             'Type' => strtoupper((string) $file->getExtension()) . ' (' . $file->appCategory() . ')',
             'Size' => FileIndexer::singleton()->isReadable($file) ? File::format_size((int) $file->getAbsoluteSize()) : (FileIndexer::singleton()->isOnDisk($file) ? 'can not be read' : 'missing from disk'),
             'Width x height' => $detail instanceof FileDetail && $detail->Width ? $detail->Width . ' x ' . $detail->Height . ' pixels' : '',
             'Status' => $this->statusBadge($file),
-            'Created' => $this->withAgo((string) $file->Created),
-            'File date on disk' => $this->fileDate(
+            'Who can view it' => ViewAccess::singleton()->describe($file),
+            'File on disk' => $this->diskDifference(
                 FileIndexer::singleton()->absolutePathOf((string) $file->getFilename(), (string) $file->getHash()),
-                (string) $file->Created
+                (string) $file->getHash()
             ),
+            'Created' => $this->withAgo((string) $file->Created),
             'Last changed' => $this->withAgo((string) $file->LastEdited),
             'Scanned' => $detail instanceof FileDetail && $detail->Scanned ? $this->withAgo((string) $detail->Scanned) : 'Not scanned yet',
-            'Who can view it' => ViewAccess::singleton()->describe($file),
         ];
         // projects can add their own lines (label => value)
         $this->extend('updateFileInfo', $info, $file);
@@ -1137,17 +1181,30 @@ class AssetsOverviewAdmin extends ModelAdmin
     }
 
     /**
-     * When the file on disk was last written, or an empty string when that is (within a minute) the
-     * same as the date the record was created.
+     * A warning when the content on disk is not what the record was made for, otherwise nothing.
+     * A different date alone means little: copying or restoring the assets folder changes it.
      */
-    protected function fileDate(?string $absolute, string $created = ''): string
+    protected function diskDifference(?string $absolute, string $recordHash): ?DBField
     {
-        $time = $absolute === null ? false : @filemtime($absolute);
-        if ($time === false || ($created !== '' && abs($time - (int) strtotime($created)) <= 60)) {
-            return '';
+        if ($absolute === null || $recordHash === '' || ! is_readable($absolute) || sha1_file($absolute) === $recordHash) {
+            return null;
         }
 
-        return $this->withAgo(date('Y-m-d H:i:s', $time));
+        return DBField::create_field(
+            'HTMLFragment',
+            '<mark class="ao-diff">Differs from the record: the content is not the same</mark><br>File date on disk: '
+            . Convert::raw2xml($this->fileDate($absolute))
+        );
+    }
+
+    /**
+     * When the file on disk was last written, or an empty string when that is not known.
+     */
+    protected function fileDate(?string $absolute): string
+    {
+        $time = $absolute === null ? false : @filemtime($absolute);
+
+        return $time === false ? '' : $this->withAgo(date('Y-m-d H:i:s', $time));
     }
 
     /**
@@ -1431,9 +1488,11 @@ class AssetsOverviewAdmin extends ModelAdmin
      * Files get "unpublished changes" when anything about them is saved but not published, most
      * often when a file is moved to another folder or renamed in the Files section.
      *
+     * @param bool $brief for lists of many files: keep the "nothing differs" line short
+     *
      * @return ArrayList<ArrayData> one line per change; empty when there are no unpublished changes
      */
-    protected function draftChanges(File $file): ArrayList
+    protected function draftChanges(File $file, bool $brief = false): ArrayList
     {
         $lines = ArrayList::create();
         if (! $file->isPublished() || ! $file->isModifiedOnDraft()) {
@@ -1479,7 +1538,9 @@ class AssetsOverviewAdmin extends ModelAdmin
         }
 
         if ($lines->count() === 0) {
-            $add('The file was saved again as a draft with nothing different in the name, title, folder, file or permissions that we compare. It only has a newer draft version than the published one (for example after a save or a move that was undone).');
+            $add($brief
+                ? 'Saved again, but nothing you can see has changed.'
+                : 'The file was saved again as a draft with nothing different in the name, title, folder, file or permissions that we compare. It only has a newer draft version than the published one (for example after a save or a move that was undone).');
         }
 
         return $lines;

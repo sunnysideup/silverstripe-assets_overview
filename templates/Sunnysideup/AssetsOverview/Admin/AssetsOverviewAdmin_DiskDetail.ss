@@ -14,9 +14,9 @@
 
     <div class="ao-detail__preview">
         <% if $PreviewURL %>
-            <button type="button" class="ao-previewbtn" data-ao-preview="$PreviewURL" data-ao-kind="$PreviewKind" data-ao-name="$Name" title="Show large preview">
+            <button type="button" class="ao-previewbtn" data-ao-preview="$PreviewURL" data-ao-kind="$PreviewKind" data-ao-name="$Name" title="Preview">
                 <% if $PreviewKind == 'image' %><img src="$PreviewURL" alt="" loading="lazy"><% end_if %>
-                <% if $PreviewKind != 'image' %><span>Large preview</span><% end_if %>
+                <% if $PreviewKind != 'image' %><span>Preview</span><% end_if %>
             </button>
         <% end_if %>
     </div>
@@ -26,7 +26,7 @@
             <p class="ao-warn">This file had a record that was deleted. <strong>Restore record</strong> brings it back with the same ID, published, so inserted images and links work again.</p>
         <% end_if %>
         <% if $IsLeftoverCopy %>
-            <p class="ao-warn">This is a resized copy left behind: there is no record of the file it was made from. Check for direct links to it before you move or delete it.</p>
+            <p class="ao-warn">This is a resized copy left behind: the file it was made from is not in the database. Check for direct links to it before you move or delete it.</p>
         <% else_if $IsOnlyVersion %>
             <p class="ao-warn"><strong>Keep this file.</strong> The file it was made from is in the database but missing from disk, so this may be the only version left.</p>
         <% else_if $IsLiveOnly %>

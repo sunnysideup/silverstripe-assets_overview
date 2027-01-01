@@ -1,5 +1,5 @@
 <form class="ao-form" data-ao-quarantine method="post" action="">
-    <h3>Move files that are not in the database</h3>
+    <h3>$Heading</h3>
     <p><strong>$Count file(s), $Size.</strong> They are moved out of public view, so their web addresses stop working. You can put them back.</p>
     <p class="ao-warn">Only links in the database were checked. Links in templates, code, emails and other websites will break.</p>
     <% if $Count %>
@@ -24,6 +24,7 @@
     <% if $Count %>
         <label class="ao-confirm"><input type="checkbox" name="Confirmed" value="1" required> Move these files</label>
         <input type="hidden" name="SecurityID" value="$SecurityID">
+        <input type="hidden" name="Only" value="$Only">
         <div class="ao-form__buttons">
             <button type="submit" class="btn btn-danger">Move</button>
             <button type="button" class="btn btn-outline-secondary" data-ao-close>Cancel</button>

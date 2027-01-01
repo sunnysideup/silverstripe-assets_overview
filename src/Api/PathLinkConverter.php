@@ -196,6 +196,7 @@ class PathLinkConverter
         $size = $problem === '' ? @getimagesize(ASSETS_PATH . '/' . $link['path']) : false;
         $problem = match (true) {
             $problem !== '' => $problem,
+            is_file(ASSETS_PATH . '/' . $link['path']) && ! is_readable(ASSETS_PATH . '/' . $link['path']) => 'The file can not be read',
             $leftOver !== '' || array_diff(array_keys($attributes), self::IMAGE_ATTRIBUTES) !== [] => 'Has extra settings',
             ! $size || ! $size[0] || ! $size[1] => 'Not a picture we can measure',
             ! ctype_digit($attributes['width'] ?? '') => 'Has no width',

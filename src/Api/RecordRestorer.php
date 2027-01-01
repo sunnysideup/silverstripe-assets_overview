@@ -169,6 +169,8 @@ class RecordRestorer
 
         $problem = match (true) {
             ! $this->isPublicFile($path) => 'File is no longer on disk (or not public)',
+            // its content is needed for the record
+            ! is_readable(ASSETS_PATH . '/' . $path) => 'Not restored: the file can not be read (check its permissions)',
             ! in_array($row['CanViewType'], [InheritedPermissions::ANYONE, InheritedPermissions::INHERIT], true) || $this->folderIsRestricted(dirname($path)) => 'Was limited to certain people',
             default => '',
         };

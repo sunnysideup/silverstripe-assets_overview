@@ -6,12 +6,14 @@ namespace Sunnysideup\AssetsOverview\Model;
 
 use Override;
 use League\Flysystem\FilesystemException;
+use Psr\SimpleCache\CacheInterface;
 use SilverStripe\Assets\File;
 use SilverStripe\Assets\Image;
 use SilverStripe\Assets\Storage\AssetStore;
 use SilverStripe\Core\ClassInfo;
 use SilverStripe\Core\Convert;
 use SilverStripe\Core\Flushable;
+use SilverStripe\Core\Injector\Injector;
 use SilverStripe\Forms\DropdownField;
 use SilverStripe\Forms\TextField;
 use SilverStripe\ORM\DataObject;
@@ -186,6 +188,38 @@ class FileDetail extends DataObject implements Flushable
      */
     private static bool $clear_usage_on_flush = false;
 
+    /**
+     * "Update file details" is not offered again for this long after it has finished (pages
+     * change, so "used in" gets out of date), unless there are files still to be worked out.
+     */
+    private static int $update_stale_seconds = 900;
+
+    private const UPDATED_CACHE_KEY = 'fileDetailsUpdated';
+
+    public static function mark_updated(): void
+    {
+        static::update_cache()->set(self::UPDATED_CACHE_KEY, true, (int) static::config()->get('update_stale_seconds'));
+    }
+
+    public static function updated_recently(): bool
+    {
+        return static::update_cache()->has(self::UPDATED_CACHE_KEY);
+    }
+
+    /**
+     * Empty the table. Nothing is lost: every column comes from the files and their records.
+     */
+    public static function clear_all(): void
+    {
+        DB::query('DELETE FROM "' . static::config()->get('table_name') . '"');
+        static::update_cache()->delete(self::UPDATED_CACHE_KEY);
+    }
+
+    protected static function update_cache(): CacheInterface
+    {
+        return Injector::inst()->get(CacheInterface::class . '.assetsoverviewCache');
+    }
+
     public static function flush(): void
     {
         try {
@@ -217,37 +251,54 @@ class FileDetail extends DataObject implements Flushable
         $large = (int) $config->get('warn_size_bytes');
         $veryLarge = (int) $config->get('bad_size_bytes');
         $huge = (int) $config->get('huge_size_bytes');
-        $dimension = (int) $config->get('warn_dimension');
         $table = '"' . static::config()->get('table_name') . '".';
         $col = static fn (string $name): string => $table . '"' . $name . '"';
         $issue = static fn (string $group, string $label, string $where): array => ['group' => $group, 'label' => $label, 'where' => $where];
         $restricted = ViewAccess::singleton()->restrictedIDs();
+        $isImage = 'COALESCE(' . $col('Category') . ", '') = 'image'";
+        $isOther = 'COALESCE(' . $col('Category') . ", '') <> 'image'";
+        $between = static fn (int $from, int $below): string => $col('SizeBytes') . ' >= ' . $from . ' AND ' . $col('SizeBytes') . ' < ' . $below;
 
         return [
             'missing' => $issue('Errors', 'Missing from disk', $col('InDatabase') . ' = 1 AND ' . $col('OnDisk') . ' = 0'),
             'onlycopy' => $issue('Errors', 'Resized copy: original missing', $col('CopyState') . " = '" . FileIndexer::COPY_ONLY_VERSION . "'"),
             'notindb' => $issue('Errors', 'Not in the database', $col('InDatabase') . ' = 0 AND COALESCE(' . $col('CopyState') . ", '') = ''"),
             'leftovercopy' => $issue('Errors', 'Resized copy left behind', $col('CopyState') . " = '" . FileIndexer::COPY_LEFTOVER . "'"),
-            'liveonly' => $issue('Status', 'Live site only', $col('Status') . " = '" . FileIndexer::STATUS_LIVE_ONLY . "'"),
-            'unpublished' => $issue('Status', 'Not published', $col('Status') . " IN ('draft', 'modified')"),
-            'restricted' => $issue('Status', 'Restricted access', $restricted === [] ? '1 = 0' : $col('FileID') . ' IN (' . implode(',', $restricted) . ')')
+            'liveonly' => $issue('Visibility', 'Live site only', $col('Status') . " = '" . FileIndexer::STATUS_LIVE_ONLY . "'"),
+            'draftonly' => $issue('Visibility', 'Draft only', $col('Status') . " = 'draft'"),
+            'modified' => $issue('Visibility', 'Published with draft changes', $col('Status') . " = 'modified'"),
+            'published' => $issue('Visibility', 'Published', $col('Status') . " = 'published'"),
+            'restricted' => $issue('Visibility', 'Restricted access', $restricted === [] ? '1 = 0' : $col('FileID') . ' IN (' . implode(',', $restricted) . ')')
                 + ['hint' => 'Only logged in people, or chosen groups or users, can view it'],
             // only a file in the database can be given a source
-            'nosource' => $issue('Status', 'No Source', $col('FileID') . ' > 0 AND ' . $col('HasSource') . ' = 0'),
+            'nosource' => $issue('Visibility', 'No Source', $col('FileID') . ' > 0 AND ' . $col('HasSource') . ' = 0'),
             'unused' => $issue('Usage', 'Not used', $col('UsageState') . " = 'unused' AND " . $col('OnlyInOrphans') . ' = 0'),
             'orphaned' => $issue('Usage', 'Only on blocks without page', $col('OnlyInOrphans') . ' = 1'),
             'pathlink' => $issue('Usage', 'Hard-coded link', $col('HasPathLink') . ' = 1'),
             'identical' => $issue('Doubles', 'Identical copy', $col('HasDuplicate') . ' = 1'),
             'lookalike' => $issue('Doubles', 'Looks the same', $col('HasLookalike') . ' = 1'),
             'samename' => $issue('Doubles', 'Same name', $col('HasSameName') . ' = 1'),
-            'large' => $issue('Size', 'Large files', $col('SizeBytes') . ' >= ' . $large . ' AND ' . $col('SizeBytes') . ' < ' . $veryLarge)
+            // images and other files apart: a PDF or video is only worth a look from the XL size
+            'largeimage' => $issue('Size', 'Large images', $isImage . ' AND ' . $between($large, $veryLarge))
                 + ['hint' => File::format_size($large) . ' to ' . File::format_size($veryLarge)],
-            'verylarge' => $issue('Size', 'XL files', $col('SizeBytes') . ' >= ' . $veryLarge . ' AND ' . $col('SizeBytes') . ' < ' . $huge)
+            'xlimage' => $issue('Size', 'XL images', $isImage . ' AND ' . $between($veryLarge, $huge))
                 + ['hint' => File::format_size($veryLarge) . ' to ' . File::format_size($huge)],
-            'huge' => $issue('Size', 'XXL files', $col('SizeBytes') . ' >= ' . $huge)
+            'xxlimage' => $issue('Size', 'XXL images', $isImage . ' AND ' . $col('SizeBytes') . ' >= ' . $huge)
                 + ['hint' => File::format_size($huge) . ' or more'],
-            'bigimage' => $issue('Size', 'Very large image', '(' . $col('Width') . ' >= ' . $dimension . ' OR ' . $col('Height') . ' >= ' . $dimension . ')'),
+            'xlfile' => $issue('Size', 'XL files', $isOther . ' AND ' . $between($veryLarge, $huge))
+                + ['hint' => 'Not images: ' . File::format_size($veryLarge) . ' to ' . File::format_size($huge)],
+            'xxlfile' => $issue('Size', 'XXL files', $isOther . ' AND ' . $col('SizeBytes') . ' >= ' . $huge)
+                + ['hint' => 'Not images: ' . File::format_size($huge) . ' or more'],
         ];
+    }
+
+    /**
+     * The size from which a file is flagged as large. Other files than images (PDF, video, etc.) are
+     * only flagged from the XL size, as smaller ones are normal.
+     */
+    public static function large_from(string $category): int
+    {
+        return (int) FileIndexer::singleton()->config()->get($category === 'image' ? 'warn_size_bytes' : 'bad_size_bytes');
     }
 
     public static function get_for_file(int $fileID): ?self
@@ -297,13 +348,14 @@ class FileDetail extends DataObject implements Flushable
         $indexer = FileIndexer::singleton();
         $this->HasSource = (int) $this->SourceID > 0;
         $this->IsScanned = (bool) $this->ContentHash || (! $this->FileID && $this->SizeBytes > 0);
-        $this->IsLarge = (int) $this->SizeBytes >= (int) $indexer->config()->get('warn_size_bytes');
-        // used only in blocks that are on no page is not in use
-        $this->UsageState = $this->UsageChecked ? ((int) $this->UsageCount > 0 && ! $this->OnlyInOrphans ? 'used' : 'unused') : '';
-        $this->HasPathLink = str_contains((string) $this->UsageJSON, '(hard-coded link)');
         if (! $this->Category) {
             $this->Category = $indexer->categoryFor((string) $this->Extension);
         }
+
+        $this->IsLarge = (int) $this->SizeBytes >= static::large_from((string) $this->Category);
+        // used only in blocks that are on no page is not in use
+        $this->UsageState = $this->UsageChecked ? ((int) $this->UsageCount > 0 && ! $this->OnlyInOrphans ? 'used' : 'unused') : '';
+        $this->HasPathLink = str_contains((string) $this->UsageJSON, '(hard-coded link)');
     }
 
     public function getUsageItems(): ?array
@@ -429,16 +481,13 @@ class FileDetail extends DataObject implements Flushable
             $add('font-icon-image', 'ao-icon--warn', $this->LooksSameCount . ' other image(s) that look the same', (int) $this->LooksSameCount);
         }
 
+        $kind = $this->Category === 'image' ? 'image' : 'file';
         if ($this->SizeBytes >= (int) $config->get('huge_size_bytes')) {
-            $add('font-icon-attention', 'ao-icon--bad', 'XXL file');
+            $add('font-icon-attention', 'ao-icon--bad', 'XXL ' . $kind);
         } elseif ($this->SizeBytes >= (int) $config->get('bad_size_bytes')) {
-            $add('font-icon-attention', 'ao-icon--bad', 'XL file');
-        } elseif ($this->SizeBytes >= (int) $config->get('warn_size_bytes')) {
-            $add('font-icon-resize', 'ao-icon--warn', 'Large file');
-        }
-
-        if (max((int) $this->Width, (int) $this->Height) >= (int) $config->get('warn_dimension')) {
-            $add('font-icon-icon-enlarge', 'ao-icon--warn', 'Very large image (' . $this->Width . ' x ' . $this->Height . ' pixels)');
+            $add('font-icon-attention', 'ao-icon--bad', 'XL ' . $kind);
+        } elseif ($this->SizeBytes >= static::large_from((string) $this->Category)) {
+            $add('font-icon-resize', 'ao-icon--warn', 'Large ' . $kind);
         }
 
         if ($this->InDatabase && $this->Status !== 'published' && $this->Status !== '') {
@@ -460,7 +509,7 @@ class FileDetail extends DataObject implements Flushable
         }
 
         $config = FileIndexer::singleton()->config();
-        $class = $this->SizeBytes >= (int) $config->get('bad_size_bytes') ? 'ao-size--bad' : ($this->SizeBytes >= (int) $config->get('warn_size_bytes') ? 'ao-size--warn' : '');
+        $class = $this->SizeBytes >= (int) $config->get('bad_size_bytes') ? 'ao-size--bad' : ($this->SizeBytes >= static::large_from((string) $this->Category) ? 'ao-size--warn' : '');
         $size = $this->IsScanned || $this->SizeBytes > 0 ? File::format_size($this->SizeBytes) : '?';
 
         return $this->html(
@@ -642,7 +691,7 @@ class FileDetail extends DataObject implements Flushable
         // the limit is config, so the label says what it really is
         $large = $fields->dataFieldByName('IsLarge');
         if ($large) {
-            $large->setTitle('Large file (' . File::format_size((int) FileIndexer::singleton()->config()->get('warn_size_bytes')) . ' or more)');
+            $large->setTitle('Large (images from ' . File::format_size(static::large_from('image')) . ', other files from ' . File::format_size(static::large_from('document')) . ')');
         }
 
         // projects can turn their own filters into lists here

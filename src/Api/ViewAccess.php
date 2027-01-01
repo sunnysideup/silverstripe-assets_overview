@@ -86,7 +86,7 @@ class ViewAccess
             $text .= ' (set on the folder "' . trim((string) $rule->getFilename(), '/') . '")';
         }
 
-        return $text . '. Administrators can always view it.';
+        return $text . '.';
     }
 
     protected function names(iterable $records, string $field): string

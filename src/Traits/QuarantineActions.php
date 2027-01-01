@@ -42,9 +42,15 @@ trait QuarantineActions
         }
 
         Environment::increaseTimeLimitTo(300);
-        $plan = Quarantine::singleton()->plan();
+        $only = $this->quarantineOnly($request);
+        $plan = Quarantine::singleton()->plan($only);
 
         return $this->html('QuarantinePlan', [
+            'Only' => $only,
+            'Heading' => match ($only) {
+                Quarantine::ONLY_LEFTOVER => 'Move left-behind resized copies',
+                default => 'Move files that are not in the database',
+            },
             'Count' => count($plan['move']),
             'Size' => File::format_size((int) array_sum($plan['move'])),
             'Files' => $this->quarantineRows(array_map(static fn (int $size): string => File::format_size($size), $plan['move'])),
@@ -64,7 +70,7 @@ trait QuarantineActions
         }
 
         Environment::increaseTimeLimitTo(300);
-        $started = Quarantine::singleton()->start();
+        $started = Quarantine::singleton()->start($this->quarantineOnly($request));
         if ($started === null) {
             return $this->json(['ok' => false, 'message' => 'Could not make the folder to move the files to.'], 500);
         }
@@ -202,6 +208,13 @@ trait QuarantineActions
         $deleted = Quarantine::singleton()->delete((string) $request->postVar('Batch'));
 
         return $this->json(['ok' => $deleted, 'message' => $deleted ? 'Deleted for good.' : 'Could not delete.'], $deleted ? 200 : 404);
+    }
+
+    protected function quarantineOnly(HTTPRequest $request): string
+    {
+        $only = (string) $request->postVar('Only');
+
+        return in_array($only, [Quarantine::ONLY_LEFTOVER, Quarantine::ONLY_NOT_IN_DATABASE], true) ? $only : '';
     }
 
     protected function quarantinePostIsAllowed(HTTPRequest $request): bool

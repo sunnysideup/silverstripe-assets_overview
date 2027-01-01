@@ -176,6 +176,25 @@
     }
 
     /**
+     * Copy with a hidden text box, which works on http as well as https.
+     *
+     * @param {string} text
+     * @returns {boolean} false when the browser would not copy it
+     */
+    function copyText(text) {
+        const area = document.createElement('textarea');
+        area.value = text;
+        area.setAttribute('readonly', '');
+        area.style.position = 'fixed';
+        area.style.opacity = '0';
+        document.body.appendChild(area);
+        area.select();
+        const copied = document.execCommand('copy');
+        area.remove();
+        return copied;
+    }
+
+    /**
      * @param {HTMLElement} row a GridField row (tr)
      * @returns {HTMLElement|null} the expanded row under it, if there is one
      */
@@ -347,7 +366,7 @@
         if (form.dataset.aoPost === 'alignrestore') {
             // show what step 2 would do now
             reloadOnClose = true;
-            await showAlignPlan();
+            await showAlignPlan(undefined, form.dataset.aoOnly);
             return;
         }
         if (['mergefiles', 'movefile', 'alignlinks', 'alignrecords', 'quarantinerestore', 'quarantinedelete'].includes(form.dataset.aoPost)) {
@@ -363,12 +382,14 @@
     /**
      * Show the dry run: what would be moved and what stays.
      */
-    async function showQuarantinePlan() {
+    async function showQuarantinePlan(only) {
         openDialog(document.createTextNode('Looking through the files. This can take a while...'));
+        const data = tokenData();
+        data.append('Only', only || '');
         try {
             const response = await fetch(actionUrl('quarantineplan'), {
                 method: 'POST',
-                body: tokenData(),
+                body: data,
                 credentials: 'same-origin',
                 headers: { 'X-Requested-With': 'XMLHttpRequest' },
             });
@@ -419,6 +440,73 @@
     }
 
     /**
+     * "FIX" for a list that is fixed file by file: what would change.
+     *
+     * @param {string} issue
+     */
+    async function showFixPlan(issue) {
+        openDialog(document.createTextNode('Looking through the files. This can take a while...'));
+        const data = tokenData();
+        data.append('Issue', issue);
+        try {
+            const response = await fetch(actionUrl('fixplan'), {
+                method: 'POST',
+                body: data,
+                credentials: 'same-origin',
+                headers: { 'X-Requested-With': 'XMLHttpRequest' },
+            });
+            if (!response.ok) {
+                throw new Error('Request failed (' + response.status + ')');
+            }
+            openDialog(await response.text());
+        } catch (e) {
+            openDialog(document.createTextNode('Could not work out what to fix. ' + e.message));
+        }
+    }
+
+    /**
+     * Do the confirmed files, a few per request. Closing the dialog stops it.
+     *
+     * @param {HTMLFormElement} form with the file IDs and how many to do per request
+     */
+    async function runInRounds(form) {
+        const message = form.querySelector('[data-ao-message]');
+        const failed = form.querySelector('[data-ao-failed]');
+        const ids = form.elements.IDs.value.split(',');
+        const size = Number(form.dataset.aoPerRequest) || 1;
+        form.querySelector('button[type="submit"]').disabled = true;
+        message.textContent = 'Working... 0 of ' + ids.length;
+        let done = 0;
+        for (let start = 0; start < ids.length && form.isConnected; start += size) {
+            const data = new FormData(form);
+            data.set('IDs', ids.slice(start, start + size).join(','));
+            let result;
+            try {
+                result = await postJson(form.dataset.aoRounds, data);
+            } catch (e) {
+                result = { ok: false, message: e.message };
+            }
+            if (!result.ok) {
+                message.textContent = (result.message || 'Stopped.') + ' Close this and click FIX again to do the rest.';
+                return;
+            }
+            reloadOnClose = true;
+            done += result.done;
+            result.failed.forEach((text) => {
+                const item = document.createElement('li');
+                item.textContent = 'Not done: ' + text;
+                failed.appendChild(item);
+            });
+            message.textContent = 'Working... ' + Math.min(start + size, ids.length) + ' of ' + ids.length;
+        }
+        message.textContent = 'Finished. ' + done + ' file(s) ' + form.dataset.aoDone + '.';
+        // closed half way: the list was reloaded before the last round was back
+        if (!form.isConnected && done) {
+            reloadList();
+        }
+    }
+
+    /**
      * @param {string} action quarantinelist | quarantinebatch
      * @param {Object<string, string>} [params]
      */
@@ -434,11 +522,13 @@
      * The dry run of "Align files", or of the ID links to one file.
      *
      * @param {string} [id] file ID
+     * @param {string} [only] from "FIX" on a list: links | add | missing
      */
-    async function showAlignPlan(id) {
+    async function showAlignPlan(id, only) {
         openDialog(document.createTextNode('Looking through the text and files. This can take a minute...'));
         const data = tokenData();
         data.append('ID', id || '0');
+        data.append('Only', only || '');
         try {
             const response = await fetch(actionUrl('alignplan'), {
                 method: 'POST',
@@ -558,7 +648,7 @@
 
         const align = target.closest('[data-ao-align]');
         if (align) {
-            await showAlignPlan(fileId(align));
+            await showAlignPlan(fileId(align), align.dataset.aoOnly);
             return;
         }
 
@@ -570,12 +660,32 @@
 
         const copy = target.closest('[data-ao-copy]');
         if (copy) {
-            const url = new URL(copy.dataset.aoCopy, window.location.origin).href;
-            try {
-                await navigator.clipboard.writeText(url);
-                copy.textContent = 'Copied';
-            } catch (e) {
-                window.prompt('Copy this URL', url);
+            const url = new URL(copy.dataset.aoCopy, document.baseURI).href;
+            if (!copyText(url)) {
+                window.prompt('Copy this link', url);
+                return;
+            }
+            const label = copy.dataset.aoLabel || copy.textContent;
+            copy.dataset.aoLabel = label;
+            copy.textContent = 'Copied';
+            window.setTimeout(() => {
+                copy.textContent = label;
+            }, 2500);
+            return;
+        }
+
+        const clear = target.closest('[data-ao-clear]');
+        if (clear) {
+            if (updating || !window.confirm('Clear all saved file details? The list will be empty until you run "Update file details" again, which can take a long time with many files.')) {
+                return;
+            }
+            clear.disabled = true;
+            const result = await postJson('cleardetails', tokenData());
+            if (result.ok) {
+                reloadList();
+            } else {
+                clear.disabled = false;
+                window.alert(result.message);
             }
             return;
         }
@@ -627,8 +737,15 @@
             return;
         }
 
-        if (target.closest('[data-ao-quarantine-plan]')) {
-            await showQuarantinePlan();
+        const fix = target.closest('[data-ao-fix]');
+        if (fix) {
+            await showFixPlan(fix.dataset.aoFix);
+            return;
+        }
+
+        const quarantine = target.closest('[data-ao-quarantine-plan]');
+        if (quarantine) {
+            await showQuarantinePlan(quarantine.dataset.aoOnly);
             return;
         }
 
@@ -724,6 +841,12 @@
         if (move) {
             event.preventDefault();
             await moveFiles(move);
+            return;
+        }
+        const rounds = event.target instanceof Element ? event.target.closest('form[data-ao-rounds]') : null;
+        if (rounds) {
+            event.preventDefault();
+            await runInRounds(rounds);
             return;
         }
         const form = event.target instanceof Element ? event.target.closest('form[data-ao-post]') : null;
